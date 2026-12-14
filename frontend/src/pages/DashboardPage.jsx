@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
-import { Plus, Pencil, Trash2, Image as ImageIcon, Film, Package, Ticket, Megaphone, Clock3, BarChart3, Upload, LogOut, Search } from 'lucide-react';
+import { Plus, Pencil, Trash2, Image as ImageIcon, Film, Package, Ticket, Megaphone, Clock3, BarChart3, Upload, LogOut, Search, Armchair } from 'lucide-react';
 import SalesChart from '../components/charts/SalesChart';
 import { fetchMonthlySales } from '../services/analyticsService.js';
 import { fetchGenres } from '../services/catalogService.js';
@@ -8,6 +8,7 @@ import { formatCurrency, formatTime } from '../utils/formatters.js';
 import { adminService } from '../services/adminService.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useNavigate } from 'react-router-dom';
+import SeatLayoutsSection from '../components/admin/SeatLayoutsSection.jsx';
 
 const sections = [
   { id: 'overview', label: 'Analitica', icon: BarChart3 },
@@ -16,6 +17,7 @@ const sections = [
   { id: 'combos', label: 'Combos', icon: Ticket },
   { id: 'promotions', label: 'Promociones', icon: Megaphone },
   { id: 'functions', label: 'Funciones', icon: Clock3 },
+  { id: 'rooms', label: 'Salas y asientos', icon: Armchair },
 ];
 
 const emptyMovie = {
@@ -158,7 +160,12 @@ function normalizeTimeValue(value) {
 
 export default function DashboardPage() {
   const navigate = useNavigate();
-  const { signOut } = useAuth();
+  const { signOut, user } = useAuth();
+  const canManageDashboard = user?.roles?.some((role) => ['Administrador', 'Gestor de proyectos'].includes(role));
+  const canDeleteRecords = user?.roles?.includes('Administrador');
+  const visibleSections = canManageDashboard
+    ? sections.filter((item) => item.id !== 'rooms' || canDeleteRecords)
+    : sections.filter((item) => item.id === 'overview');
   const [section, setSection] = useState('overview');
   const [metrics, setMetrics] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -221,6 +228,7 @@ export default function DashboardPage() {
 
   const filteredMovies = useMemo(() => movies.filter((item) => `${item.titulo || ''} ${item.generos || ''} ${item.director || ''}`.toLowerCase().includes(searchTerms.movies.toLowerCase())), [movies, searchTerms.movies]);
   const filteredProducts = useMemo(() => products.filter((item) => `${item.nombreProducto || ''} ${item.codigoTipo || ''} ${item.categoria || ''}`.toLowerCase().includes(searchTerms.products.toLowerCase())), [products, searchTerms.products]);
+  const lowStockProducts = useMemo(() => products.filter((item) => ['Bajo', 'Agotado'].includes(item.estadoStock)), [products]);
   const filteredCombos = useMemo(() => combos.filter((item) => `${item.nombreCombo || ''} ${item.codigoTipo || ''} ${item.categoria || ''}`.toLowerCase().includes(searchTerms.combos.toLowerCase())), [combos, searchTerms.combos]);
   const filteredPromotions = useMemo(() => promotions.filter((item) => `${item.nombrePromocion || ''} ${item.tipoPromocion || ''} ${item.descripcion || ''}`.toLowerCase().includes(searchTerms.promotions.toLowerCase())), [promotions, searchTerms.promotions]);
   const filteredFunctions = useMemo(() => functionsData.filter((item) => `${item.peliculaTitulo || ''} ${item.numeroSala || ''} ${item.nombreCine || ''} ${item.idioma || ''}`.toLowerCase().includes(searchTerms.functions.toLowerCase())), [functionsData, searchTerms.functions]);
@@ -256,6 +264,29 @@ export default function DashboardPage() {
         .catch((error) => setMessage(error.message))
         .finally(() => setLoading(false));
     }
+  }, [section]);
+
+  useEffect(() => {
+    if (section !== 'products') return undefined;
+    let active = true;
+    let loadingInventory = false;
+    const refreshInventory = async () => {
+      if (loadingInventory) return;
+      loadingInventory = true;
+      try {
+        const payload = await adminService.fetchProducts();
+        if (active) setProducts(payload?.data || []);
+      } catch (error) {
+        if (active) setMessage(error.message || 'No se pudo actualizar el inventario.');
+      } finally {
+        loadingInventory = false;
+      }
+    };
+    const refreshTimer = window.setInterval(refreshInventory, 15000);
+    return () => {
+      active = false;
+      window.clearInterval(refreshTimer);
+    };
   }, [section]);
 
   useEffect(() => {
@@ -527,11 +558,11 @@ function beginEditFunction(item) {
             <h1 className="text-4xl font-black leading-none uppercase">Cinegold</h1>
           </div>
           <nav className="space-y-3">
-            {sections.map(({ id, label, icon: Icon }) => (
+            {visibleSections.map(({ id, label, icon: Icon }) => (
               <button
                 key={id}
                 onClick={() => setSection(id)}
-                className={`w-full flex items-center gap-3 px-4 py-4 text-left border transition-all ${
+                className={`w-full flex items-center gap-3 px-4 py-4 transition-all ${
                   section === id
                     ? 'bg-[#C5A03A] text-black border-[#C5A03A]'
                     : 'bg-white/5 text-white border-white/10 hover:border-[#C5A03A]/50 hover:bg-white/10'
@@ -565,7 +596,13 @@ function beginEditFunction(item) {
             <>
               <div className="bg-[#C5A03A] p-8 md:p-12 shadow-[12px_12px_0_white] mb-10">
                 <h2 className="text-4xl md:text-6xl font-black text-black uppercase leading-none mb-4">Panel Analitico</h2>
-                <p className="text-black font-black uppercase tracking-[0.25em] text-sm bg-white inline-block px-4 py-2">Nivel: Administrador Global</p>
+                <p className="text-black font-black uppercase tracking-[0.25em] text-sm bg-white inline-block px-4 py-2">Nivel: {user?.roles?.join(' · ') || 'Personal'}</p>
+                {user?.roles?.includes('Administrador') ? <div className="mt-6 flex flex-wrap gap-3">
+                  <button onClick={() => navigate('/dashboard/reportes')} className="bg-black px-5 py-3 text-xs font-black uppercase tracking-widest text-white">Reportes</button>
+                  <button onClick={() => navigate('/dashboard/usuarios')} className="bg-black px-5 py-3 text-xs font-black uppercase tracking-widest text-white">Usuarios y roles</button>
+                  <button onClick={() => navigate('/dashboard/operaciones')} className="bg-black px-5 py-3 text-xs font-black uppercase tracking-widest text-white">Inventario y combos</button>
+                  <button onClick={() => navigate('/taquilla')} className="border border-black px-5 py-3 text-xs font-black uppercase tracking-widest text-black">Taquilla</button>
+                </div> : null}
               </div>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-10">
                 <PanelCard title="Ingresos del mes" tone="dark">
@@ -661,7 +698,7 @@ function beginEditFunction(item) {
                           <td className="py-2">
                             <div className="flex gap-2">
                               <ActionButton tone="dark" onClick={() => beginEditMovie(item)}><Pencil size={14} /></ActionButton>
-                              <ActionButton tone="dark" onClick={() => handleDelete('movie', item.idPelicula)}><Trash2 size={14} /></ActionButton>
+                              {canDeleteRecords ? <ActionButton tone="dark" onClick={() => handleDelete('movie', item.idPelicula)}><Trash2 size={14} /></ActionButton> : null}
                             </div>
                           </td>
                         </tr>
@@ -698,6 +735,12 @@ function beginEditFunction(item) {
                 </form>
               </PanelCard>
               <PanelCard title="Listado de Productos" tone="white">
+                {lowStockProducts.length ? (
+                  <div role="alert" className="mb-4 border-l-4 border-[#C5A03A] bg-[#C5A03A]/15 px-4 py-3 text-sm font-bold">
+                    {lowStockProducts.length} producto(s) requieren revisión de inventario.
+                    <span className="block mt-1 font-medium">El umbral configurado es {lowStockProducts[0]?.umbralStock ?? 10} unidades o menos; incluye artículos agotados.</span>
+                  </div>
+                ) : null}
                 <div className="mb-4 flex items-center gap-2 bg-black/5 px-3 py-2 border border-black/10">
                   <Search size={16} />
                   <input value={searchTerms.products} onChange={(e) => setSearchTerms((curr) => ({ ...curr, products: e.target.value }))} placeholder="Buscar producto..." className="w-full bg-transparent outline-none font-bold" />
@@ -711,9 +754,14 @@ function beginEditFunction(item) {
                           <td>{formatCurrency(item.precioActual)}</td>
                           <td>{item.stock}</td>
                           <td>
+                            <span className={`inline-block px-2 py-1 text-[10px] font-black uppercase ${item.estadoStock === 'Agotado' ? 'bg-red-100 text-red-800' : item.estadoStock === 'Bajo' ? 'bg-amber-100 text-amber-900' : 'bg-green-100 text-green-800'}`}>
+                              {item.estadoStock || 'Sin estado'}
+                            </span>
+                          </td>
+                          <td>
                             <div className="flex gap-2">
                               <ActionButton tone="dark" onClick={() => beginEditProduct(item)}><Pencil size={14} /></ActionButton>
-                              <ActionButton tone="dark" onClick={() => handleDelete('product', item.idProducto)}><Trash2 size={14} /></ActionButton>
+                              {canDeleteRecords ? <ActionButton tone="dark" onClick={() => handleDelete('product', item.idProducto)}><Trash2 size={14} /></ActionButton> : null}
                             </div>
                           </td>
                         </tr>
@@ -761,7 +809,7 @@ function beginEditFunction(item) {
                           <td>
                             <div className="flex gap-2">
                               <ActionButton tone="dark" onClick={() => beginEditCombo(item)}><Pencil size={14} /></ActionButton>
-                              <ActionButton tone="dark" onClick={() => handleDelete('combo', item.idCombo)}><Trash2 size={14} /></ActionButton>
+                              {canDeleteRecords ? <ActionButton tone="dark" onClick={() => handleDelete('combo', item.idCombo)}><Trash2 size={14} /></ActionButton> : null}
                             </div>
                           </td>
                         </tr>
@@ -871,7 +919,7 @@ function beginEditFunction(item) {
                           <td>
                             <div className="flex gap-2">
                               <ActionButton tone="dark" onClick={() => beginEditPromotion(item)}><Pencil size={14} /></ActionButton>
-                              <ActionButton tone="dark" onClick={() => handleDelete('promotion', item.idPromocion)}><Trash2 size={14} /></ActionButton>
+                              {canDeleteRecords ? <ActionButton tone="dark" onClick={() => handleDelete('promotion', item.idPromocion)}><Trash2 size={14} /></ActionButton> : null}
                             </div>
                           </td>
                         </tr>
@@ -933,7 +981,7 @@ function beginEditFunction(item) {
                           <td>
                             <div className="flex gap-2">
                               <ActionButton tone="dark" onClick={() => beginEditFunction(item)}><Pencil size={14} /></ActionButton>
-                              <ActionButton tone="dark" onClick={() => handleDelete('function', item.idFuncion)}><Trash2 size={14} /></ActionButton>
+                              {canDeleteRecords ? <ActionButton tone="dark" onClick={() => handleDelete('function', item.idFuncion)}><Trash2 size={14} /></ActionButton> : null}
                             </div>
                           </td>
                         </tr>
@@ -947,6 +995,8 @@ function beginEditFunction(item) {
               </PanelCard>
             </div>
           ) : null}
+
+          {section === 'rooms' && canDeleteRecords ? <SeatLayoutsSection /> : null}
 
           {loading ? <div className="mt-6 text-sm uppercase tracking-[0.3em] font-black text-[#C5A03A]">Cargando...</div> : null}
         </main>

@@ -2,12 +2,23 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
+const nodeEnv = process.env.NODE_ENV || 'development';
+const jwtSecret = String(process.env.JWT_SECRET || '').trim();
+
+if (!jwtSecret || /^(GENERATE_A_RANDOM_SECRET|CHANGE_ME|development-secret)$/i.test(jwtSecret)) {
+  throw new Error('Configura un JWT_SECRET aleatorio en backend/.env antes de iniciar el servidor.');
+}
+
 export const env = {
-  nodeEnv: process.env.NODE_ENV || 'development',
+  nodeEnv,
   port: Number(process.env.PORT || 5000),
   clientOrigin: process.env.CLIENT_ORIGIN || 'http://localhost:3000',
-  jwtSecret: process.env.JWT_SECRET || 'development-secret',
-  jwtExpiresIn: process.env.JWT_EXPIRES_IN || '8h',
+  auth: {
+    jwt: {
+      secret: jwtSecret,
+      expiresIn: process.env.JWT_EXPIRES_IN || '2h',
+    },
+  },
   uploadDir: process.env.UPLOAD_DIR || 'uploads',
   smtp: {
     host: process.env.SMTP_HOST || '',
@@ -18,6 +29,16 @@ export const env = {
     secure: process.env.SMTP_SECURE === 'true',
     ehlo: process.env.SMTP_EHLO || 'cinegold.local',
     rejectUnauthorized: process.env.SMTP_REJECT_UNAUTHORIZED !== 'false',
+  },
+  payment: {
+    provider: (process.env.PAYMENT_PROVIDER || 'pagadito').toLowerCase(),
+    stripeSecretKey: process.env.STRIPE_SECRET_KEY || '',
+    stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET || '',
+    pagaditoUid: process.env.PAGADITO_UID || '',
+    pagaditoWsk: process.env.PAGADITO_WSK || '',
+    pagaditoSandbox: process.env.PAGADITO_SANDBOX !== 'false',
+    pagaditoWebhookEnabled: process.env.PAGADITO_WEBHOOK_ENABLED === 'true',
+    currency: process.env.PAYMENT_CURRENCY || 'nio',
   },
   db: {
     authMode: (process.env.DB_AUTH || 'windows').toLowerCase(),
@@ -33,7 +54,7 @@ export const env = {
       instanceName: process.env.DB_INSTANCE_NAME || '',
     },
     pool: {
-      max: 10,
+      max: Math.max(10, Number(process.env.DB_POOL_MAX) || 100),
       min: 0,
       idleTimeoutMillis: 30000,
     },

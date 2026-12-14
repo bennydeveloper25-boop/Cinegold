@@ -2,16 +2,15 @@ import crypto from 'crypto';
 import { poolPromise, sql } from '../db/pool.js';
 import { ApiError } from '../utils/ApiError.js';
 import { mapDatabaseError } from '../utils/dbErrors.js';
+import { getTicketPrice } from '../utils/ticketPricing.js';
 import { sendSmtpMail } from './mailerService.js';
+import { LOW_STOCK_THRESHOLD } from '../config/inventory.js';
+import QRCode from 'qrcode';
+import { env } from '../config/env.js';
+import { applyBestPromotion } from './promotionPricing.js';
+import { notifyAdministratorsOfLowStock } from './inventoryAlertService.js';
 
 const IVA_RATE = 0.15;
-const DEFAULT_TICKET_PRICES = {
-  VIP: 240,
-  IMAX: 260,
-  '4DX': 280,
-  REGULAR: 180,
-};
-
 function roundMoney(value) {
   return Math.round(Number(value || 0) * 100) / 100;
 }
@@ -21,12 +20,7 @@ function normalizeSeatIds(payload) {
   if (payload.idAsiento) {
     seatIds.add(Number(payload.idAsiento));
   }
-  return Array.from(seatIds);
-}
-
-function maskCard(number) {
-  const clean = String(number || '').replace(/\D/g, '');
-  return `**** **** **** ${clean.slice(-4)}`;
+  return Array.from(seatIds).sort((left, right) => left - right);
 }
 
 function escapeHtml(value) {
@@ -38,10 +32,6 @@ function escapeHtml(value) {
     .replace(/'/g, '&#039;');
 }
 
-function getTicketPrice(tipoSala = '') {
-  return DEFAULT_TICKET_PRICES[String(tipoSala).toUpperCase()] || DEFAULT_TICKET_PRICES.REGULAR;
-}
-
 async function getFunctionContext(transaction, payload) {
   if (payload.idFuncion) {
     const request = new sql.Request(transaction);
@@ -49,6 +39,7 @@ async function getFunctionContext(transaction, payload) {
     const result = await request.query(`
       SELECT TOP 1
         f.IdFuncion,
+        f.IdPelicula,
         s.IdCine,
         s.TipoSala
       FROM Funciones f
@@ -63,7 +54,8 @@ async function getFunctionContext(transaction, payload) {
 
     return {
       idFuncion: record.IdFuncion,
-      precioBoleto: roundMoney(payload.precioBoleto || getTicketPrice(record.TipoSala)),
+      idPelicula: record.IdPelicula,
+      precioBoleto: roundMoney(getTicketPrice(record.TipoSala)),
       idCine: payload.idCine || record.IdCine,
     };
   }
@@ -108,11 +100,17 @@ async function getDefaultCineId(transaction, requestedIdCine = null) {
 }
 
 async function loadCandyLine(transaction, item, index) {
-  if (!item?.idReferencia || !item?.tipo || !item?.cantidad) {
+  const idReferencia = Number(item?.idReferencia);
+  const quantity = Number(item?.cantidad);
+  if (
+    !Number.isInteger(idReferencia) || idReferencia <= 0
+    || !Number.isInteger(quantity) || quantity <= 0
+    || !['producto', 'combo'].includes(item?.tipo)
+  ) {
     throw new ApiError(400, 'Datos de dulceria invalidos.');
   }
   const request = new sql.Request(transaction);
-  request.input(`IdReferencia${index}`, sql.Int, item.idReferencia);
+  request.input(`IdReferencia${index}`, sql.Int, idReferencia);
 
   const result =
     item.tipo === 'producto'
@@ -120,8 +118,9 @@ async function loadCandyLine(transaction, item, index) {
           SELECT
             IdProducto AS idReferencia,
             NombreProducto AS nombre,
-            PrecioActual AS precio
-          FROM Producto
+            PrecioActual AS precio,
+            Stock AS stock
+          FROM Producto WITH (UPDLOCK, ROWLOCK)
           WHERE IdProducto = @IdReferencia${index}
         `)
       : await request.query(`
@@ -138,15 +137,85 @@ async function loadCandyLine(transaction, item, index) {
     throw new ApiError(404, `No se encontro el item de dulceria ${item.tipo}:${item.idReferencia}.`);
   }
 
-  const quantity = Number(item.cantidad);
-  const unitPrice = roundMoney(record.precio);
+  const promotion = await applyBestPromotion(transaction, item.tipo === 'producto' ? 'Producto' : 'Combo', idReferencia, record.precio);
+  const unitPrice = roundMoney(promotion.precioUnitario);
+
+  let componentes = [];
+  if (item.tipo === 'combo') {
+    const componentResult = await new sql.Request(transaction)
+      .input('IdCombo', sql.Int, idReferencia)
+      .query(`
+        SELECT cd.IdProducto AS idProducto, cd.Cantidad AS cantidad,
+          p.NombreProducto AS nombre, p.Stock AS stock
+        FROM dbo.ComboDetalle cd INNER JOIN dbo.Producto p ON p.IdProducto=cd.IdProducto
+        WHERE cd.IdCombo=@IdCombo
+      `);
+    componentes = componentResult.recordset || [];
+    if (!componentes.length) {
+      throw new ApiError(409, `Configura los productos que incluye el combo “${record.nombre}” antes de venderlo.`);
+    }
+  }
 
   return {
     ...item,
     nombre: record.nombre,
     precioUnitario: unitPrice,
+    idPromocion: promotion.idPromocion,
+    nombrePromocion: promotion.nombrePromocion,
+    descuento: promotion.descuento,
     subtotalLinea: roundMoney(unitPrice * quantity),
+    componentes,
   };
+}
+
+async function reserveCandyStock(transaction, candyLines) {
+  const productQuantities = new Map();
+  const addProduct = (idProducto, cantidad, nombre) => {
+    const current = productQuantities.get(idProducto) || { cantidad: 0, nombre };
+    current.cantidad += cantidad;
+    productQuantities.set(idProducto, current);
+  };
+  for (const item of candyLines) {
+    if (item.tipo === 'producto') addProduct(Number(item.idReferencia), Number(item.cantidad), item.nombre);
+    for (const component of item.componentes || []) {
+      addProduct(Number(component.idProducto), Number(component.cantidad) * Number(item.cantidad), component.nombre);
+    }
+  }
+
+  const alerts = [];
+  const movements = [];
+  const thresholdResult = await new sql.Request(transaction).query(`
+    SELECT COALESCE(TRY_CONVERT(int,Valor),${LOW_STOCK_THRESHOLD}) AS umbral
+    FROM dbo.ConfiguracionSistema WHERE Clave='STOCK_ALERT_THRESHOLD'
+  `).catch(() => ({ recordset: [] }));
+  const threshold = Number(thresholdResult.recordset?.[0]?.umbral ?? LOW_STOCK_THRESHOLD);
+  for (const [idProducto, item] of [...productQuantities.entries()].sort(([left], [right]) => left - right)) {
+    const request = new sql.Request(transaction);
+    request.input('IdProducto', sql.Int, idProducto);
+    request.input('Cantidad', sql.Int, item.cantidad);
+    const result = await request.query(`
+      UPDATE Producto WITH (UPDLOCK, ROWLOCK)
+      SET Stock = Stock - @Cantidad
+      OUTPUT DELETED.Stock AS stockAnterior, INSERTED.Stock AS stockActual
+      WHERE IdProducto = @IdProducto AND Stock >= @Cantidad
+    `);
+
+    const updated = result.recordset?.[0];
+    if (!updated) {
+      const stockRequest = new sql.Request(transaction);
+      stockRequest.input('IdProducto', sql.Int, idProducto);
+      const stockResult = await stockRequest.query(`SELECT Stock AS stock FROM Producto WHERE IdProducto = @IdProducto`);
+      const available = stockResult.recordset?.[0]?.stock ?? 0;
+      throw new ApiError(409, `Stock insuficiente para ${item.nombre}: disponibles ${available}, solicitados ${item.cantidad}.`);
+    }
+
+    movements.push({ idProducto, cantidad: item.cantidad, stockAnterior: updated.stockAnterior, stockNuevo: updated.stockActual });
+    if (updated.stockAnterior > threshold && updated.stockActual <= threshold) {
+      alerts.push({ nombre: item.nombre, stock: updated.stockActual });
+    }
+  }
+
+  return { alerts, movements, threshold };
 }
 
 export const checkoutService = {
@@ -170,8 +239,8 @@ export const checkoutService = {
           request.input(`IdAsiento${index}`, sql.Int, idAsiento);
           const result = await request.query(`
             SELECT 1 AS ocupado
-            FROM Boletos
-            WHERE IdFuncion = @IdFuncion${index} AND IdAsiento = @IdAsiento${index}
+            FROM Boletos WITH (UPDLOCK, HOLDLOCK, ROWLOCK)
+            WHERE IdFuncion = @IdFuncion${index} AND IdAsiento = @IdAsiento${index} AND EstadoBoleto <> 'EXPIRADO'
           `);
 
           if (result.recordset?.length) {
@@ -181,11 +250,19 @@ export const checkoutService = {
       }
 
       const candyLines = [];
-      for (const [index, item] of (payload.dulceria || []).entries()) {
+      const candyItems = [...(payload.dulceria || [])].sort((left, right) => {
+        if (left?.tipo !== right?.tipo) return left?.tipo === 'producto' ? -1 : 1;
+        return Number(left?.idReferencia || 0) - Number(right?.idReferencia || 0);
+      });
+      for (const [index, item] of candyItems.entries()) {
         candyLines.push(await loadCandyLine(transaction, item, index));
       }
+      const { alerts: lowStockAlerts, movements: stockMovements, threshold: stockThreshold } = await reserveCandyStock(transaction, candyLines);
 
-      const subtotalBoletos = roundMoney(seatIds.length * context.precioBoleto);
+      const ticketPromotion = seatIds.length
+        ? await applyBestPromotion(transaction, 'Pelicula', context.idPelicula, context.precioBoleto)
+        : { precioUnitario: 0, idPromocion: null };
+      const subtotalBoletos = roundMoney(seatIds.length * ticketPromotion.precioUnitario);
       const subtotalDulceria = roundMoney(candyLines.reduce((sum, item) => sum + item.subtotalLinea, 0));
       const subtotal = roundMoney(subtotalBoletos + subtotalDulceria);
       const impuestos = roundMoney(subtotal * IVA_RATE);
@@ -206,10 +283,11 @@ export const checkoutService = {
           (CodigoReservaWeb, IdCliente, IdUsuario, IdCine, IdMetodoPago, Subtotal, Impuestos, Total, Estado)
         OUTPUT INSERTED.IdFactura, INSERTED.CodigoReservaWeb, INSERTED.CodigoFacturaElectronica
         VALUES
-          (@CodigoReservaWeb, @IdCliente, @IdUsuario, @IdCine, @IdMetodoPago, @Subtotal, @Impuestos, @Total, 'Emitida')
+          (@CodigoReservaWeb, @IdCliente, @IdUsuario, @IdCine, @IdMetodoPago, @Subtotal, @Impuestos, @Total, 'Pagada')
       `);
 
       const idFactura = invoice.recordset[0].IdFactura;
+      const ticketCodes = [];
 
       if (hasTickets) {
         for (const [index, idAsiento] of seatIds.entries()) {
@@ -217,11 +295,14 @@ export const checkoutService = {
           request.input(`IdFuncion${index}`, sql.Int, context.idFuncion);
           request.input(`IdAsiento${index}`, sql.Int, idAsiento);
           request.input(`IdFactura${index}`, sql.Int, idFactura);
-          request.input(`PrecioUnitario${index}`, sql.Decimal(10, 2), context.precioBoleto);
-          await request.query(`
-            INSERT INTO Boletos (IdFuncion, IdAsiento, IdFactura, PrecioUnitario)
-            VALUES (@IdFuncion${index}, @IdAsiento${index}, @IdFactura${index}, @PrecioUnitario${index})
+          request.input(`PrecioUnitario${index}`, sql.Decimal(10, 2), ticketPromotion.precioUnitario);
+          request.input(`IdPromocion${index}`, sql.Int, ticketPromotion.idPromocion);
+          const ticket = await request.query(`
+            INSERT INTO Boletos (IdFuncion, IdAsiento, IdFactura, PrecioUnitario, IdPromocion)
+            OUTPUT INSERTED.IdBoleto AS idBoleto, CONVERT(varchar(36), INSERTED.CodigoQR) AS codigoQR
+            VALUES (@IdFuncion${index}, @IdAsiento${index}, @IdFactura${index}, @PrecioUnitario${index}, @IdPromocion${index})
           `);
+          if (ticket.recordset?.[0]) ticketCodes.push(ticket.recordset[0]);
         }
       }
 
@@ -233,11 +314,26 @@ export const checkoutService = {
         request.input(`Cantidad${index}`, sql.Int, item.cantidad);
         request.input(`PrecioUnitario${index}`, sql.Decimal(10, 2), item.precioUnitario);
         request.input(`SubtotalLinea${index}`, sql.Decimal(12, 2), item.subtotalLinea);
+        request.input(`IdPromocion${index}`, sql.Int, item.idPromocion);
         await request.query(`
           INSERT INTO DetalleFactura
-            (IdFactura, IdProducto, IdCombo, Cantidad, PrecioUnitario, SubtotalLinea)
+            (IdFactura, IdProducto, IdCombo, IdPromocion, Cantidad, PrecioUnitario, SubtotalLinea)
           VALUES
-            (@IdFactura${index}, @IdProducto${index}, @IdCombo${index}, @Cantidad${index}, @PrecioUnitario${index}, @SubtotalLinea${index})
+            (@IdFactura${index}, @IdProducto${index}, @IdCombo${index}, @IdPromocion${index}, @Cantidad${index}, @PrecioUnitario${index}, @SubtotalLinea${index})
+        `);
+      }
+
+      for (const [index, movement] of stockMovements.entries()) {
+        const request = new sql.Request(transaction);
+        request.input(`Product${index}`, sql.Int, movement.idProducto);
+        request.input(`Invoice${index}`, sql.Int, idFactura);
+        request.input(`User${index}`, sql.Int, payload.idUsuario || null);
+        request.input(`Quantity${index}`, sql.Int, movement.cantidad);
+        request.input(`Before${index}`, sql.Int, movement.stockAnterior);
+        request.input(`After${index}`, sql.Int, movement.stockNuevo);
+        await request.query(`
+          INSERT INTO dbo.MovimientoInventario(IdProducto,IdFactura,IdUsuario,Tipo,Cantidad,StockAnterior,StockNuevo)
+          VALUES(@Product${index},@Invoice${index},@User${index},'VENTA',@Quantity${index},@Before${index},@After${index})
         `);
       }
 
@@ -252,19 +348,12 @@ export const checkoutService = {
         `);
       }
 
-      if (payload.pago?.numeroTarjeta) {
-        const request = new sql.Request(transaction);
-        request.input('IdFactura', sql.Int, idFactura);
-        request.input('TitularTarjeta', sql.VarChar(255), payload.pago.titularTarjeta);
-        request.input('NumeroEnmascarado', sql.VarChar(19), maskCard(payload.pago.numeroTarjeta));
-        request.input('FechaVencimiento', sql.VarChar(5), payload.pago.fechaVencimiento);
-        await request.query(`
-          INSERT INTO PagoWeb_Tarjeta (IdFactura, TitularTarjeta, NumeroEnmascarado, FechaVencimiento)
-          VALUES (@IdFactura, @TitularTarjeta, @NumeroEnmascarado, @FechaVencimiento)
-        `);
-      }
-
       await transaction.commit();
+      await notifyAdministratorsOfLowStock(pool, lowStockAlerts, stockThreshold);
+      const ticketList = await Promise.all(ticketCodes.map(async (ticket) => ({
+        ...ticket,
+        qrDataUrl: await QRCode.toDataURL(`${env.clientOrigin.replace(/\/$/, '')}/boletos/${ticket.codigoQR}`, { margin: 1, width: 256 }),
+      })));
 
       let correoEnviado = false;
       if (payload.correo) {
@@ -280,7 +369,8 @@ export const checkoutService = {
                 <p><strong>Reserva:</strong> ${escapeHtml(codigoReservaWeb)}</p>
                 <p><strong>Factura:</strong> #${escapeHtml(idFactura)}</p>
                 <p><strong>Total:</strong> C$ ${escapeHtml(total.toFixed(2))}</p>
-                <p>Presenta este codigo en el cine para validar tu compra.</p>
+                <p>Presenta este código QR en la entrada para validar tu compra.</p>
+                ${ticketList.map((ticket) => `<img alt="Código QR de boleto" src="${ticket.qrDataUrl}" width="180" height="180" />`).join('')}
               </div>
             `,
           });
@@ -297,6 +387,7 @@ export const checkoutService = {
         subtotal,
         impuestos,
         total,
+        boletos: ticketList,
         correoEnviado,
       };
     } catch (error) {

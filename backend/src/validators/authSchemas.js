@@ -18,7 +18,6 @@ export const registerClientSchema = z.object({
     correo: z.string().email().max(100),
     telefono: z.string().max(20).optional().nullable(),
     password: z.string().min(8).max(128),
-    idTipoCliente: z.coerce.number().int().positive().optional().nullable(),
   }),
   params: z.object({}),
   query: z.object({}),

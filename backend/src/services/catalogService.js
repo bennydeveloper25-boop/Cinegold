@@ -1,12 +1,6 @@
 import { queryDatabase } from '../db/request.js';
 import { mapDatabaseError } from '../utils/dbErrors.js';
-
-const DEFAULT_TICKET_PRICES = {
-  VIP: 240,
-  IMAX: 260,
-  '4DX': 280,
-  REGULAR: 180,
-};
+import { getTicketPrice } from '../utils/ticketPricing.js';
 
 const INFORMATION_FALLBACK = [
   {
@@ -147,6 +141,10 @@ function mapPromotion(record) {
     categoria,
     precioEtiqueta: record.precioEtiqueta || `${Number(record.porcentajeDescuento || 0)}%`,
     imagenUrl: record.imagenUrl || record.imagenPromo || null,
+    objetivos: String(record.objetivos || '').split(',').filter(Boolean).map((item) => {
+      const [tipo, id] = item.split(':');
+      return { tipo, id: Number(id) };
+    }),
     validoHoy: Boolean(record.validoHoy ?? false),
   };
 }
@@ -159,7 +157,11 @@ function mapComboRecord(record, tipo) {
     codigoTipo: record.codigoTipo,
     nombre: record.nombre,
     descripcion: record.descripcion,
+    componentes: record.componentes || record.detalleComponentes || '',
     precio: Number(record.precio || 0),
+    precioPromocional: Number(record.precioPromocional ?? record.precio ?? 0),
+    porcentajeDescuento: Number(record.porcentajeDescuento || 0),
+    nombrePromocion: record.nombrePromocion || null,
     imagenUrl: record.imagenUrl || null,
     categoria: record.categoria || (tipo === 'combo' ? 'Combos' : 'Snacks'),
   };
@@ -170,10 +172,6 @@ function normalizeGenreName(value) {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .trim();
-}
-
-function inferTicketPrice(tipoSala = '') {
-  return DEFAULT_TICKET_PRICES[String(tipoSala).toUpperCase()] || DEFAULT_TICKET_PRICES.REGULAR;
 }
 
 function logCatalogError(scope, error) {
@@ -252,8 +250,9 @@ export const catalogService = {
     }
   },
 
-  async getActiveShowtimes() {
+  async getActiveShowtimes(idPelicula = null) {
     try {
+      const hasMovieFilter = Number.isInteger(Number(idPelicula)) && Number(idPelicula) > 0;
       const result = await queryDatabase(`
         SELECT
           f.IdFuncion AS idFuncion,
@@ -265,8 +264,8 @@ export const catalogService = {
           p.DuracionMinutos AS duracionMinutos,
           f.Idioma AS idioma,
           ISNULL(gen.genero, '') AS genero,
-          f.Fecha AS fecha,
-          f.Hora AS hora,
+          CONVERT(char(10), CAST(f.Fecha AS date), 23) AS fecha,
+          CONVERT(varchar(5), f.Hora, 108) AS hora,
           f.FormatoBadge AS formato,
           s.IdSala AS idSala,
           s.NumeroSala AS sala,
@@ -274,6 +273,8 @@ export const catalogService = {
           c.IdCine AS idCine,
           c.NombreCine AS cine,
           d.NombreDepartamento AS departamento
+          , promo.PorcentajeDescuento AS porcentajeDescuento
+          , promo.NombrePromocion AS nombrePromocion
         FROM Funciones f
         INNER JOIN Peliculas p ON f.IdPelicula = p.IdPelicula
         INNER JOIN Salas s ON f.IdSala = s.IdSala
@@ -285,27 +286,42 @@ export const catalogService = {
           INNER JOIN Generos g ON pg.IdGenero = g.IdGenero
           WHERE pg.IdPelicula = p.IdPelicula
         ) gen
-        WHERE p.Proximamente = 0 AND f.Fecha >= CAST(GETDATE() AS DATE)
-        GROUP BY
-          f.IdFuncion, p.IdPelicula, p.Titulo, p.ImagenPoster, p.ImagenBackdrop,
-          p.TrailerYouTubeId, p.DuracionMinutos,
-          f.Idioma, gen.genero, f.Fecha, f.Hora, f.FormatoBadge, s.IdSala,
-          s.NumeroSala, s.TipoSala, c.IdCine, c.NombreCine, d.NombreDepartamento
+        OUTER APPLY (
+          SELECT TOP 1 pr.PorcentajeDescuento,pr.NombrePromocion
+          FROM dbo.Promocion pr
+          WHERE GETDATE() BETWEEN pr.FechaInicio AND pr.FechaFin
+            AND (NOT EXISTS(SELECT 1 FROM dbo.PromocionDetalle pd WHERE pd.IdPromocion=pr.IdPromocion)
+              OR EXISTS(SELECT 1 FROM dbo.PromocionDetalle pd WHERE pd.IdPromocion=pr.IdPromocion
+                AND pd.TipoObjetivo='Pelicula' AND pd.IdReferencia=p.IdPelicula))
+          ORDER BY pr.PorcentajeDescuento DESC,pr.IdPromocion ASC
+        ) promo
+        WHERE (f.Fecha > CAST(GETDATE() AS DATE)
+          OR (
+            f.Fecha = CAST(GETDATE() AS DATE)
+            AND f.Hora > CAST(GETDATE() AS TIME)
+          ))
+          ${hasMovieFilter ? 'AND f.IdPelicula = @IdPelicula' : ''}
         ORDER BY f.Fecha ASC, f.Hora ASC
-      `);
-      return (result.recordset || []).map((item) => ({
-        ...item,
-        precioBoleto: inferTicketPrice(item.tipoSala),
-      }));
+      `, hasMovieFilter ? { IdPelicula: { type: 'int', value: Number(idPelicula) } } : {});
+      return (result.recordset || []).map((item) => {
+        const precioBase = getTicketPrice(item.tipoSala);
+        const porcentaje = Math.max(0, Math.min(100, Number(item.porcentajeDescuento || 0)));
+        return {
+          ...item,
+          precioBaseBoleto: precioBase,
+          precioBoleto: Math.round(precioBase * (1 - porcentaje / 100) * 100) / 100,
+          porcentajeDescuento: porcentaje,
+          nombrePromocion: item.nombrePromocion || null,
+        };
+      });
     } catch (error) {
       logCatalogError('showtimes', error);
-      return [];
+      throw mapDatabaseError(error);
     }
   },
 
   async getShowtimesByMovie(idPelicula) {
-    const showtimes = await this.getActiveShowtimes();
-    return showtimes.filter((item) => Number(item.idPelicula) === Number(idPelicula));
+    return this.getActiveShowtimes(idPelicula);
   },
 
   async getPromotions() {
@@ -321,8 +337,13 @@ export const catalogService = {
           TipoPromocion AS categoria,
           CONCAT(CAST(PorcentajeDescuento AS varchar(10)), '%') AS precioEtiqueta,
           ImagenPromo AS imagenUrl,
+          objetivos.objetivos,
           CASE WHEN GETDATE() BETWEEN FechaInicio AND FechaFin THEN 1 ELSE 0 END AS validoHoy
         FROM Promocion
+        OUTER APPLY (
+          SELECT STRING_AGG(CONCAT(pd.TipoObjetivo,':',pd.IdReferencia),',') AS objetivos
+          FROM dbo.PromocionDetalle pd WHERE pd.IdPromocion=Promocion.IdPromocion
+        ) objetivos
         WHERE FechaFin >= CAST(GETDATE() AS DATE)
         ORDER BY FechaInicio DESC
       `);
@@ -380,9 +401,27 @@ export const catalogService = {
           NombreCombo AS nombre,
           Descripcion AS descripcion,
           PrecioFijo AS precio,
+          CAST(ROUND(PrecioFijo*(1-ISNULL(promo.PorcentajeDescuento,0)/100.0),2) AS decimal(10,2)) AS precioPromocional,
+          ISNULL(promo.PorcentajeDescuento,0) AS porcentajeDescuento,
+          promo.NombrePromocion AS nombrePromocion,
           ImagenCombo AS imagenUrl,
-          'Combos' AS categoria
-        FROM Combo
+          'Combos' AS categoria,
+          ISNULL(componentes.detalleComponentes,'') AS detalleComponentes
+        FROM Combo c
+        OUTER APPLY (
+          SELECT STRING_AGG(CONCAT(p.NombreProducto,' × ',cd.Cantidad), ', ') AS detalleComponentes
+          FROM dbo.ComboDetalle cd INNER JOIN dbo.Producto p ON p.IdProducto=cd.IdProducto
+          WHERE cd.IdCombo=c.IdCombo
+        ) componentes
+        OUTER APPLY (
+          SELECT TOP 1 pr.PorcentajeDescuento,pr.NombrePromocion
+          FROM dbo.Promocion pr
+          WHERE GETDATE() BETWEEN pr.FechaInicio AND pr.FechaFin
+            AND (NOT EXISTS(SELECT 1 FROM dbo.PromocionDetalle pd WHERE pd.IdPromocion=pr.IdPromocion)
+              OR EXISTS(SELECT 1 FROM dbo.PromocionDetalle pd WHERE pd.IdPromocion=pr.IdPromocion
+                AND pd.TipoObjetivo='Combo' AND pd.IdReferencia=c.IdCombo))
+          ORDER BY pr.PorcentajeDescuento DESC,pr.IdPromocion ASC
+        ) promo
         WHERE Estado = 1
         UNION ALL
         SELECT
@@ -393,13 +432,27 @@ export const catalogService = {
           NombreProducto AS nombre,
           Descripcion AS descripcion,
           PrecioActual AS precio,
+          CAST(ROUND(PrecioActual*(1-ISNULL(promo.PorcentajeDescuento,0)/100.0),2) AS decimal(10,2)) AS precioPromocional,
+          ISNULL(promo.PorcentajeDescuento,0) AS porcentajeDescuento,
+          promo.NombrePromocion AS nombrePromocion,
           ImagenProducto AS imagenUrl,
           CASE
             WHEN CodigoTipo LIKE '%beb%' THEN 'Bebidas'
             WHEN CodigoTipo LIKE '%snack%' THEN 'Snacks'
             ELSE 'Snacks'
-          END AS categoria
-        FROM Producto
+          END AS categoria,
+          CAST('' AS varchar(max)) AS detalleComponentes
+        FROM Producto prod
+        OUTER APPLY (
+          SELECT TOP 1 pr.PorcentajeDescuento,pr.NombrePromocion
+          FROM dbo.Promocion pr
+          WHERE GETDATE() BETWEEN pr.FechaInicio AND pr.FechaFin
+            AND (NOT EXISTS(SELECT 1 FROM dbo.PromocionDetalle pd WHERE pd.IdPromocion=pr.IdPromocion)
+              OR EXISTS(SELECT 1 FROM dbo.PromocionDetalle pd WHERE pd.IdPromocion=pr.IdPromocion
+                AND pd.TipoObjetivo='Producto' AND pd.IdReferencia=prod.IdProducto))
+          ORDER BY pr.PorcentajeDescuento DESC,pr.IdPromocion ASC
+        ) promo
+        WHERE prod.Stock > 0
         ORDER BY categoria ASC, nombre ASC
       `);
       return (result.recordset || []).map((item) => mapComboRecord(item, item.tipo));
@@ -434,10 +487,11 @@ export const catalogService = {
             a.IdAsiento AS idAsiento,
             a.Fila AS fila,
             a.Numero AS numero,
-            CASE WHEN b.IdBoleto IS NULL THEN 'disponible' ELSE 'ocupado' END AS estado
+            CASE WHEN b.IdBoleto IS NULL THEN 'disponible'
+              WHEN b.EstadoBoleto='RESERVADO' THEN 'reservado' ELSE 'ocupado' END AS estado
           FROM Funciones f
           INNER JOIN Asientos a ON a.IdSala = f.IdSala
-          LEFT JOIN Boletos b ON b.IdFuncion = f.IdFuncion AND b.IdAsiento = a.IdAsiento
+          LEFT JOIN Boletos b ON b.IdFuncion = f.IdFuncion AND b.IdAsiento = a.IdAsiento AND b.EstadoBoleto <> 'EXPIRADO'
           WHERE f.IdFuncion = @IdFuncion
           ORDER BY a.Fila ASC, a.Numero ASC
         `,
@@ -447,7 +501,7 @@ export const catalogService = {
       );
       return result.recordset || [];
     } catch (error) {
-      return [];
+      throw mapDatabaseError(error);
     }
   },
 
@@ -461,8 +515,10 @@ export const catalogService = {
   },
 
   async getCarteleraOverview() {
-    const movies = await this.getMovies();
-    const showtimes = await this.getActiveShowtimes();
+    const [movies, showtimes] = await Promise.all([
+      this.getMovies(),
+      this.getActiveShowtimes(),
+    ]);
 
     const fechasDisponibles = Array.from(
       new Set(showtimes.map((showtime) => String(showtime.fecha).slice(0, 10)).filter(Boolean)),

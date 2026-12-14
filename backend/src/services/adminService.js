@@ -159,9 +159,12 @@ export const adminService = {
         s.IdSala AS idSala,
         s.NumeroSala AS numeroSala,
         s.TipoSala AS tipoSala,
-        c.NombreCine AS nombreCine
+        c.NombreCine AS nombreCine,
+        COUNT(a.IdAsiento) AS totalAsientos
       FROM Salas s
       LEFT JOIN Cines c ON c.IdCine = s.IdCine
+      LEFT JOIN dbo.Asientos a ON a.IdSala=s.IdSala
+      GROUP BY s.IdSala,s.NumeroSala,s.TipoSala,c.NombreCine
       ORDER BY s.IdSala DESC
     `);
     return result.recordset || [];
@@ -250,16 +253,23 @@ export const adminService = {
   async listProducts() {
     const result = await queryDatabase(`
       SELECT
-        IdProducto AS idProducto,
-        CodigoTipo AS codigoTipo,
-        NombreProducto AS nombreProducto,
-        Descripcion AS descripcion,
-        PrecioActual AS precioActual,
-        Stock AS stock,
-        Categoria AS categoria,
-        ImagenProducto AS imagenProducto
-      FROM Producto
-      ORDER BY IdProducto DESC
+        p.IdProducto AS idProducto,
+        p.CodigoTipo AS codigoTipo,
+        p.NombreProducto AS nombreProducto,
+        p.Descripcion AS descripcion,
+        p.PrecioActual AS precioActual,
+        p.Stock AS stock,
+          COALESCE(umbral.umbralStock,10) AS umbralStock,
+        CASE
+          WHEN p.Stock = 0 THEN 'Agotado'
+          WHEN p.Stock <= COALESCE(umbral.umbralStock,10) THEN 'Bajo'
+          ELSE 'Suficiente'
+        END AS estadoStock,
+        p.Categoria AS categoria,
+        p.ImagenProducto AS imagenProducto
+      FROM Producto p
+      OUTER APPLY (SELECT TRY_CONVERT(int,Valor) AS umbralStock FROM dbo.ConfiguracionSistema WHERE Clave='STOCK_ALERT_THRESHOLD') umbral
+      ORDER BY p.IdProducto DESC
     `);
     return result.recordset || [];
   },
@@ -267,11 +277,19 @@ export const adminService = {
   async createProduct(payload) {
     const result = await queryDatabase(
       `
+        SET XACT_ABORT ON;
+        BEGIN TRANSACTION;
+        DECLARE @Nuevo TABLE(IdProducto int);
         INSERT INTO Producto (CodigoTipo, NombreProducto, Descripcion, PrecioActual, Stock, Categoria, ImagenProducto)
-        OUTPUT INSERTED.IdProducto AS idProducto
-        VALUES (@CodigoTipo, @NombreProducto, @Descripcion, @PrecioActual, @Stock, @Categoria, @ImagenProducto)
+        OUTPUT INSERTED.IdProducto INTO @Nuevo(IdProducto)
+        VALUES (@CodigoTipo, @NombreProducto, @Descripcion, @PrecioActual, @Stock, @Categoria, @ImagenProducto);
+        INSERT INTO dbo.MovimientoInventario(IdProducto,IdUsuario,Tipo,Cantidad,StockAnterior,StockNuevo)
+        SELECT IdProducto,@IdUsuario,'ALTA',@Stock,0,@Stock FROM @Nuevo WHERE @Stock>0;
+        SELECT IdProducto AS idProducto FROM @Nuevo;
+        COMMIT TRANSACTION;
       `,
       {
+        IdUsuario: { type: 'int', value: Number(payload.idUsuario) },
         CodigoTipo: { type: 'varchar', length: 50, value: payload.codigoTipo },
         NombreProducto: { type: 'varchar', length: 100, value: payload.nombreProducto },
         Descripcion: { type: 'varchar', length: 255, value: payload.descripcion },
@@ -285,8 +303,11 @@ export const adminService = {
   },
 
   async updateProduct(idProducto, payload) {
-    await queryDatabase(
+    const result = await queryDatabase(
       `
+        SET XACT_ABORT ON;
+        BEGIN TRANSACTION;
+        DECLARE @Cambios TABLE(StockAnterior int, StockNuevo int);
         UPDATE Producto
         SET CodigoTipo = @CodigoTipo,
             NombreProducto = @NombreProducto,
@@ -295,10 +316,18 @@ export const adminService = {
             Stock = @Stock,
             Categoria = @Categoria,
             ImagenProducto = @ImagenProducto
-        WHERE IdProducto = @IdProducto
+        OUTPUT DELETED.Stock, INSERTED.Stock INTO @Cambios(StockAnterior,StockNuevo)
+        WHERE IdProducto = @IdProducto;
+        IF @@ROWCOUNT=0 THROW 51200,'Producto no encontrado.',1;
+        INSERT INTO dbo.MovimientoInventario(IdProducto,IdUsuario,Tipo,Cantidad,StockAnterior,StockNuevo)
+        SELECT @IdProducto,@IdUsuario,'AJUSTE',ABS(StockNuevo-StockAnterior),StockAnterior,StockNuevo
+        FROM @Cambios WHERE StockAnterior<>StockNuevo;
+        SELECT @IdProducto AS idProducto;
+        COMMIT TRANSACTION;
       `,
       {
         IdProducto: { type: 'int', value: Number(idProducto) },
+        IdUsuario: { type: 'int', value: Number(payload.idUsuario) },
         CodigoTipo: { type: 'varchar', length: 50, value: payload.codigoTipo },
         NombreProducto: { type: 'varchar', length: 100, value: payload.nombreProducto },
         Descripcion: { type: 'varchar', length: 255, value: payload.descripcion },
@@ -308,7 +337,7 @@ export const adminService = {
         ImagenProducto: { type: 'varchar', length: 255, value: payload.imagenProducto },
       },
     );
-    return { idProducto: Number(idProducto) };
+    return result.recordset?.[0] || { idProducto: Number(idProducto) };
   },
 
   async deleteProduct(idProducto) {

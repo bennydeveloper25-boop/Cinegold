@@ -44,6 +44,8 @@ export const adminService = {
   updateFunction: (id, body) => authFetch(`/admin/funciones/${id}`, { method: 'PUT', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }),
   deleteFunction: (id) => authFetch(`/admin/funciones/${id}`, { method: 'DELETE' }),
   fetchRooms: () => apiClient.get('/admin/salas'),
+  fetchRoomSeatLayout: (idSala) => apiClient.get(`/admin/salas/${idSala}/asientos`),
+  saveRoomSeatLayout: (idSala, filas) => apiClient.put(`/admin/salas/${idSala}/asientos`, { filas }),
 
   uploadImage: async (file) => {
     const token = window.localStorage.getItem('cinegold_token');

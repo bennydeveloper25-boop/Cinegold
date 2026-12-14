@@ -11,17 +11,22 @@ import routes from './routes/index.js';
 import { authController } from './controllers/authController.js';
 import { validate } from './middlewares/validaotr.js';
 import { loginSchema, registerClientSchema } from './validators/authSchemas.js';
-import { checkoutController } from './controllers/checkoutController.js';
-import { checkoutSchema } from './validators/checkoutSchemas.js';
 import { checkDatabaseConnection } from './db/pool.js';
 import { queryDatabase } from './db/request.js';
 import { swaggerSpec } from './docs/swagger.js';
+import { featureController } from './controllers/featureController.js';
 
 const app = express();
 
 // Seguridad base
 app.use(helmet());
-app.use(cors({ origin: env.clientOrigin, credentials: true }));
+const allowedOrigins = [env.clientOrigin];
+if (env.nodeEnv !== 'production') allowedOrigins.push('http://localhost:3001', 'http://127.0.0.1:3001');
+app.use(cors({ origin: allowedOrigins, credentials: true }));
+
+// Stripe firma el cuerpo sin parsear; nunca se confía en la redirección del navegador para marcar pagos.
+app.post('/api/pagos/stripe/webhook', express.raw({ type: 'application/json' }), featureController.paymentWebhook);
+app.post('/api/pagos/pagadito/webhook', express.raw({ type: 'application/json' }), featureController.pagaditoWebhook);
 
 // Procesamiento de JSON y URL encoded con límites controlados
 app.use(express.json({ limit: '1mb' }));
@@ -33,7 +38,7 @@ app.use(morgan(env.nodeEnv === 'production' ? 'combined' : 'dev'));
 // Rate Limiter
 app.use(rateLimit({
   windowMs: 15 * 60 * 1000, 
-  limit: 300,
+  limit: Math.max(300, Number(process.env.API_RATE_LIMIT) || 5000),
   standardHeaders: true,
   legacyHeaders: false,
 }));
@@ -89,7 +94,6 @@ app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec, { explorer: t
 // Rutas de autenticación directa (Login y Registro)
 app.post('/login', validate(loginSchema), authController.login);
 app.post('/registro', validate(registerClientSchema), authController.registerClient);
-app.post('/api/comprar', validate(checkoutSchema), checkoutController.processTicketPurchase);
 
 // Rutas principales bajo el prefijo /api
 app.use('/api', routes);

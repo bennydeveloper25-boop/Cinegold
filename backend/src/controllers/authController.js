@@ -4,8 +4,9 @@ import { authService } from '../services/authService.js';
 
 export const authController = {
   registerClient: asyncHandler(async (req, res) => {
-    const result = await authService.registerClient(req.validated.body);
-    res.status(201).json(result);
+    await authService.registerClient(req.validated.body);
+    const session = await authService.login({ correo: req.validated.body.correo, password: req.validated.body.password });
+    res.status(201).json(session);
   }),
 
   activateCinegoldPlus: asyncHandler(async (req, res) => {

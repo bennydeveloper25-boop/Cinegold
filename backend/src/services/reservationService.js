@@ -11,16 +11,26 @@ export const reservationService = {
             f.CodigoReservaWeb AS codigoReservaWeb,
             f.FechaEmision AS fechaEmision,
             f.Total AS total,
-            p.Titulo AS pelicula,
-            fn.Fecha AS fechaFuncion,
-            fn.Hora AS horaFuncion,
-            s.NumeroSala AS sala,
-            s.TipoSala AS tipoSala
+            showtime.pelicula,
+            showtime.fechaFuncion,
+            showtime.horaFuncion,
+            showtime.sala,
+            showtime.tipoSala
           FROM Factura f
-          LEFT JOIN Boletos b ON b.IdFactura = f.IdFactura
-          LEFT JOIN Funciones fn ON fn.IdFuncion = b.IdFuncion
-          LEFT JOIN Peliculas p ON p.IdPelicula = fn.IdPelicula
-          LEFT JOIN Salas s ON s.IdSala = fn.IdSala
+          OUTER APPLY (
+            SELECT TOP (1)
+              p.Titulo AS pelicula,
+              fn.Fecha AS fechaFuncion,
+              fn.Hora AS horaFuncion,
+              s.NumeroSala AS sala,
+              s.TipoSala AS tipoSala
+            FROM Boletos b
+            INNER JOIN Funciones fn ON fn.IdFuncion = b.IdFuncion
+            INNER JOIN Peliculas p ON p.IdPelicula = fn.IdPelicula
+            INNER JOIN Salas s ON s.IdSala = fn.IdSala
+            WHERE b.IdFactura = f.IdFactura
+            ORDER BY b.IdBoleto ASC
+          ) showtime
           WHERE (@TipoCuenta = 'Cliente' AND f.IdCliente = @Id)
              OR (@TipoCuenta <> 'Cliente' AND f.IdUsuario = @Id)
           ORDER BY f.FechaEmision DESC

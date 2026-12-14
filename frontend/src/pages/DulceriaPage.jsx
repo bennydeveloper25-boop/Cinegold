@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
 import { fetchCombos } from '../services/catalogService.js';
 import { formatCurrency } from '../utils/formatters.js';
-import { setOrderDraft } from '../utils/orderDraft.js';
+import { getOrderDraft, mergeOrderDraft, setOrderDraft } from '../utils/orderDraft.js';
 
 const IconPlus = () => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="4" className="w-6 h-6">
@@ -26,10 +26,12 @@ const IconCart = () => (
   </svg>
 );
 
+const itemPrice = (product) => Number(product?.precioPromocional ?? product?.precio ?? 0);
+
 export default function DulceriaPage() {
   const navigate = useNavigate();
   const fallbackImage = 'https://images.unsplash.com/photo-1509440159596-0249088772ff?w=1200';
-  const [cart, setCart] = useState({});
+  const [cart, setCart] = useState(() => Object.fromEntries((getOrderDraft().candy || []).map((item) => [`${item.tipo || 'producto'}-${item.idReferencia}`, Number(item.cantidad || 0)])));
   const [filtro, setFiltro] = useState('Todos');
   const [products, setProducts] = useState([]);
 
@@ -42,6 +44,16 @@ export default function DulceriaPage() {
     }
     load();
   }, []);
+
+  useEffect(() => {
+    if (!products.length) return;
+    const candy = Object.entries(cart).map(([key, cantidad]) => {
+      const product = products.find((item) => itemKey(item) === key);
+      if (!product) return null;
+      return { idReferencia: Number(product.idReferencia), tipo: product.tipo || 'producto', cantidad, nombre: product.nombre, precioUnitario: itemPrice(product) };
+    }).filter(Boolean);
+    mergeOrderDraft({ candy });
+  }, [cart, products]);
 
   const categories = useMemo(() => ['Todos', ...Array.from(new Set(products.map((p) => p.categoria).filter(Boolean)))], [products]);
 
@@ -60,7 +72,7 @@ export default function DulceriaPage() {
 
   const total = Object.entries(cart).reduce((acc, [id, qty]) => {
     const prod = products.find((p) => itemKey(p) === String(id));
-    return acc + (prod ? Number(prod.precio || 0) * qty : 0);
+    return acc + (prod ? itemPrice(prod) * qty : 0);
   }, 0);
 
   const totalItems = Object.values(cart).reduce((acc, qty) => acc + qty, 0);
@@ -74,17 +86,13 @@ export default function DulceriaPage() {
         tipo: prod?.tipo || 'producto',
         cantidad,
         nombre: prod?.nombre,
-        precioUnitario: prod?.precio,
+        precioUnitario: prod ? itemPrice(prod) : 0,
       };
     });
 
-    setOrderDraft({
-      movie: null,
-      function: null,
-      seats: [],
-      candy,
-    });
-    navigate('/pago', { state: { movie: null, function: null, seats: [], candy } });
+    const draft = getOrderDraft();
+    setOrderDraft({ ...draft, candy });
+    navigate('/pago', { state: { ...draft, candy } });
   };
 
   return (
@@ -177,11 +185,16 @@ export default function DulceriaPage() {
                     <p className="text-[#888] font-bold text-xs md:text-sm uppercase tracking-wider leading-relaxed">
                       {product.descripcion}
                     </p>
+                    {product.tipo === 'combo' && product.componentes ? <p className="mt-3 text-[10px] font-black uppercase tracking-wider text-[#C5A03A]">Incluye: {product.componentes}</p> : null}
+                    {Number(product.porcentajeDescuento || 0) > 0 ? <p className="mt-3 inline-block bg-emerald-900/40 px-3 py-1 text-[10px] font-black uppercase tracking-widest text-emerald-300">{product.porcentajeDescuento}% de descuento{product.nombrePromocion ? ` · ${product.nombrePromocion}` : ''}</p> : null}
                   </div>
 
                   <div className="mt-10 flex items-end justify-between">
-                    <div className="text-4xl md:text-5xl font-black text-[#C5A03A] tracking-tighter">
-                      <span className="text-2xl mr-1">C$</span>{Number(product.precio || 0).toFixed(2)}
+                    <div className="text-right">
+                      {Number(product.porcentajeDescuento || 0) > 0 ? <div className="text-sm font-bold text-gray-500 line-through">C$ {Number(product.precio || 0).toFixed(2)}</div> : null}
+                      <div className="text-4xl md:text-5xl font-black text-[#C5A03A] tracking-tighter">
+                        <span className="text-2xl mr-1">C$</span>{itemPrice(product).toFixed(2)}
+                      </div>
                     </div>
 
                     <div className="flex items-stretch shadow-[6px_6px_0_white]">

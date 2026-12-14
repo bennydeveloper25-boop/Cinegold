@@ -11,7 +11,14 @@ import ContactoPage from './pages/ContactoPage';
 import LoginPage from './pages/LoginPage';
 import ReservationPage from './pages/ReservationPage';
 import AsientosPage from './pages/AsientosPage';
-import PagoPage from './pages/PagoPage';
+import CheckoutPage from './pages/CheckoutPage.jsx';
+import PaymentResultPage from './pages/PaymentResultPage.jsx';
+import MisBoletosPage from './pages/MisBoletosPage.jsx';
+import TaquillaPage from './pages/TaquillaPage.jsx';
+import ReportesPage from './pages/ReportesPage.jsx';
+import UsuariosRolesPage from './pages/UsuariosRolesPage.jsx';
+import OperacionesPage from './pages/OperacionesPage.jsx';
+import TicketLookupPage from './pages/TicketLookupPage.jsx';
 import DashboardPage from './pages/DashboardPage';
 import InformacionPage from './pages/InformacionPage'; 
 import DulceriaPage from './pages/DulceriaPage'; 
@@ -31,8 +38,21 @@ function App() {
           <Route path="/login" element={<LoginPage />} />
           <Route path="/funciones/:id" element={<ReservationPage />} />
           <Route path="/asientos" element={<AsientosPage />} />
-          <Route path="/pago" element={<PagoPage />} />
-          <Route element={<ProtectedRoute roles={['Administrador', 'SuperAdmin']} />}>
+          <Route path="/boletos/:codigoQR" element={<TicketLookupPage />} />
+          <Route element={<ProtectedRoute roles={['Cliente']} />}>
+            <Route path="/pago" element={<CheckoutPage />} />
+            <Route path="/mis-boletos" element={<MisBoletosPage />} />
+            <Route path="/pago/resultado" element={<PaymentResultPage />} />
+          </Route>
+          <Route element={<ProtectedRoute roles={['Taquillero', 'Administrador']} />}>
+            <Route path="/taquilla" element={<TaquillaPage />} />
+          </Route>
+          <Route element={<ProtectedRoute roles={['Administrador']} />}>
+            <Route path="/dashboard/reportes" element={<ReportesPage />} />
+            <Route path="/dashboard/usuarios" element={<UsuariosRolesPage />} />
+            <Route path="/dashboard/operaciones" element={<OperacionesPage />} />
+          </Route>
+          <Route element={<ProtectedRoute roles={['Administrador', 'Gestor de proyectos', 'Supervisor', 'Auditor']} />}>
             <Route path="/dashboard" element={<DashboardPage />} />
           </Route>
           <Route path="/informacion" element={<InformacionPage />} />

@@ -39,7 +39,6 @@ export const swaggerSpec = swaggerJSDoc({
             correo: { type: 'string', format: 'email' },
             telefono: { type: 'string', nullable: true },
             password: { type: 'string' },
-            idTipoCliente: { type: 'integer', nullable: true },
           },
         },
         CheckoutRequest: {

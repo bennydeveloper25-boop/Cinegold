@@ -1,8 +1,21 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { fetchMovieById, fetchShowtimesByMovie } from '../services/catalogService.js';
+import { formatTime } from '../utils/formatters.js';
 import { movieBackdrop, movieId, moviePoster, movieTitle } from '../utils/catalogMappers.js';
 import { setOrderDraft } from '../utils/orderDraft.js';
+import MovieReviews from '../components/movies/MovieReviews.jsx';
+
+const normalize = (value) => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+function matchesFormat(slot, selectedFormat) {
+  if (selectedFormat === 'ALL') return true;
+  const format = normalize(`${slot.formato || ''} ${slot.tipoSala || ''}`);
+  if (selectedFormat === '2D') return format.includes('2d') || format.includes('tradicional');
+  if (selectedFormat === 'ATMOS') return format.includes('atmos');
+  if (selectedFormat === 'VIP') return format.includes('vip');
+  return format.includes(normalize(selectedFormat));
+}
 
 const FlatButton = ({ icon, text, subtext, isActive, onClick, disabled }) => {
   const btnBg = isActive ? 'bg-[#C5A03A]' : 'bg-[#151515] hover:bg-[#222222]';
@@ -36,21 +49,33 @@ export default function ReservationPage() {
   const [selectedFormat, setSelectedFormat] = useState('ALL');
   const [selectedDate, setSelectedDate] = useState('');
   const [selectedTimeSlot, setSelectedTimeSlot] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
 
   useEffect(() => {
-    async function load() {
-      const [movieData, showtimeData] = await Promise.all([
-        fetchMovieById(id),
-        fetchShowtimesByMovie(id),
-      ]);
-      setMovie(movieData);
-      setShowtimes(showtimeData);
+    let active = true;
 
-      const firstDate = showtimeData[0]?.fecha ? String(showtimeData[0].fecha).slice(0, 10) : '';
-      setSelectedDate(firstDate);
+    async function load() {
+      setLoading(true);
+      setLoadError('');
+      try {
+        const [movieData, showtimeData] = await Promise.all([
+          fetchMovieById(id),
+          fetchShowtimesByMovie(id),
+        ]);
+        if (!active) return;
+        setMovie(movieData);
+        setShowtimes(showtimeData);
+        setSelectedDate(showtimeData[0]?.fecha ? String(showtimeData[0].fecha).slice(0, 10) : '');
+      } catch (error) {
+        if (active) setLoadError(error.message || 'No se pudieron cargar las funciones.');
+      } finally {
+        if (active) setLoading(false);
+      }
     }
 
     load();
+    return () => { active = false; };
   }, [id]);
 
   const formatos = [
@@ -82,7 +107,7 @@ export default function ReservationPage() {
       if (!grouped[fecha]) grouped[fecha] = [];
       grouped[fecha].push({
         id: slot.idFuncion,
-        time: String(slot.hora).slice(0, 5),
+        time: formatTime(slot.hora),
         format: slot.formato || '2D',
         room: slot.tipoSala ? `Sala ${slot.sala} ${slot.tipoSala}` : `Sala ${slot.sala}`,
         price: `C$ ${Number(slot.precioBoleto || 0).toFixed(2)}`,
@@ -94,8 +119,7 @@ export default function ReservationPage() {
 
   const funcionesDisponibles = useMemo(() => {
     const delDia = cartelera[selectedDate] || [];
-    if (selectedFormat === 'ALL') return delDia;
-    return delDia.filter((f) => String(f.format).toUpperCase().includes(selectedFormat));
+    return delDia.filter((f) => matchesFormat(f.raw, selectedFormat));
   }, [cartelera, selectedDate, selectedFormat]);
 
   const handleProceed = () => {
@@ -172,16 +196,25 @@ export default function ReservationPage() {
                       key={slot.id}
                       icon={<IconClock />}
                       text={slot.time}
-                      subtext={`${slot.room} • ${slot.format} • ${slot.price}`}
+                        subtext={`${slot.room} • ${slot.format} • ${slot.price}${Number(slot.raw.porcentajeDescuento || 0) > 0 ? ` • PROMO ${slot.raw.porcentajeDescuento}%` : ''}`}
                       isActive={selectedTimeSlot?.id === slot.id}
                       onClick={() => setSelectedTimeSlot(slot)}
                     />
                   ))}
                 </div>
+              ) : loading ? (
+                <div className="bg-[#111111] p-8 text-center text-sm font-bold text-gray-400">Cargando horarios y precios...</div>
+              ) : loadError ? (
+                <div className="bg-red-950/50 border border-red-800 p-8 text-center text-sm font-bold text-red-200">{loadError}</div>
+              ) : showtimes.length === 0 ? (
+                <div className="bg-[#111111] p-8 text-center flex flex-col items-center justify-center min-h-[120px]">
+                  <p className="text-white font-black uppercase text-lg">Sin funciones programadas</p>
+                  <p className="text-sm font-bold text-gray-400 mt-2 uppercase">Aún no hay horarios futuros para esta película</p>
+                </div>
               ) : (
                 <div className="bg-[#111111] p-8 text-center flex flex-col items-center justify-center min-h-[120px]">
                   <p className="text-white font-black uppercase text-lg">Sin Funciones</p>
-                  <p className="text-sm font-bold text-gray-400 mt-2 uppercase">Cambia la fecha o el formato</p>
+                  <p className="text-sm font-bold text-gray-400 mt-2 uppercase">Prueba otra fecha o formato</p>
                 </div>
               )}
             </div>
@@ -226,7 +259,7 @@ export default function ReservationPage() {
                   </div>
                   <div className="flex justify-between gap-4 text-[#C5A03A] pt-4 mt-4 border-t border-[#333]">
                     <span>TOTAL:</span>
-                    <span className="text-lg">{selectedTimeSlot ? selectedTimeSlot.price : 'C$ 0'}</span>
+                    <span className="text-lg">{selectedTimeSlot ? selectedTimeSlot.price : 'Selecciona una función'}</span>
                   </div>
                 </div>
               </div>
@@ -246,6 +279,7 @@ export default function ReservationPage() {
             </div>
           </div>
         </div>
+        {movie ? <MovieReviews movieId={movieId(movie)} /> : null}
       </div>
     </div>
   );

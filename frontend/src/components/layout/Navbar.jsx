@@ -1,21 +1,27 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
-import { Search, Bell, LogOut, User } from 'lucide-react';
+import { Search, Bell, LogOut, User, Menu, X } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 
-function hasAdminRole(user) {
-  return Boolean(user?.roles?.some((role) => ['Administrador', 'SuperAdmin'].includes(role)));
+function canOpenDashboard(user) {
+  return Boolean(user?.roles?.some((role) => ['Administrador', 'Gestor de proyectos', 'Supervisor', 'Auditor'].includes(role)));
+}
+
+function canOpenCashier(user) {
+  return Boolean(user?.roles?.some((role) => ['Administrador', 'Taquillero'].includes(role)));
 }
 
 export default function Navbar() {
   const navigate = useNavigate();
   const { isAuthenticated, user, signOut } = useAuth();
-  const isAdmin = hasAdminRole(user);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const canViewDashboard = canOpenDashboard(user);
+  const canViewCashier = canOpenCashier(user);
 
   return (
     <nav
       id="main-nav"
-      className="bg-black/80 backdrop-blur-md shadow-lg border-b border-gold/30 sticky top-0 z-50 px-6 py-3 flex items-center justify-between transition-all duration-300"
+      className="relative bg-black/80 backdrop-blur-md shadow-lg border-b border-gold/30 sticky top-0 z-50 px-6 py-3 flex items-center justify-between transition-all duration-300"
     >
       <div className="flex items-center space-x-3 cursor-pointer" onClick={() => navigate('/')}>
         <svg
@@ -36,10 +42,23 @@ export default function Navbar() {
         <NavLink to="/DulceriaPage" className={({ isActive }) => `font-extrabold uppercase tracking-widest text-[15px] transition-all duration-300 hover:scale-105 ${isActive ? 'text-gold drop-shadow-[0_0_8px_rgba(255,215,0,0.6)]' : 'text-gray-200 hover:text-gold'}`}>Dulceria</NavLink>
         <NavLink to="/contacto" className={({ isActive }) => `font-extrabold uppercase tracking-widest text-[15px] transition-all duration-300 hover:scale-105 ${isActive ? 'text-gold drop-shadow-[0_0_8px_rgba(255,215,0,0.6)]' : 'text-gray-200 hover:text-gold'}`}>Contacto</NavLink>
         <NavLink to="/CinegoldPlusPage" className={({ isActive }) => `font-extrabold uppercase tracking-widest text-[15px] transition-all duration-300 hover:scale-105 ${isActive ? 'text-gold drop-shadow-[0_0_8px_rgba(255,215,0,0.6)]' : 'text-gray-200 hover:text-gold'}`}>CinegoldPlus</NavLink>
-        {isAdmin ? (
+        {canViewDashboard ? (
           <NavLink to="/dashboard" className={({ isActive }) => `text-sm font-extrabold uppercase tracking-widest transition-all duration-300 hover:scale-105 ${isActive ? 'text-gold underline drop-shadow-[0_0_8px_rgba(255,215,0,0.6)]' : 'text-gray-400 hover:text-gold hover:underline'}`}>Panel Administrativo</NavLink>
         ) : null}
+        {canViewCashier ? <NavLink to="/taquilla" className={({ isActive }) => `text-sm font-extrabold uppercase tracking-widest transition-all duration-300 hover:scale-105 ${isActive ? 'text-gold underline' : 'text-gray-400 hover:text-gold'}`}>Taquilla</NavLink> : null}
+        {user?.roles?.includes('Cliente') ? <NavLink to="/mis-boletos" className={({ isActive }) => `text-sm font-extrabold uppercase tracking-widest transition-all duration-300 hover:scale-105 ${isActive ? 'text-gold underline' : 'text-gray-400 hover:text-gold'}`}>Mis boletos</NavLink> : null}
       </div>
+
+      <button aria-label={mobileOpen ? 'Cerrar menú' : 'Abrir menú'} onClick={() => setMobileOpen((open) => !open)} className="ml-auto mr-4 text-[#C5A03A] md:hidden">
+        {mobileOpen ? <X size={24} /> : <Menu size={24} />}
+      </button>
+
+      {mobileOpen ? <div className="absolute left-0 right-0 top-full flex flex-col border-b border-gold/30 bg-black/95 px-6 py-4 shadow-xl md:hidden">
+        {[['Inicio','/'],['Cartelera','/cartelera'],['Preventa','/preventa'],['Promociones','/promociones'],['Dulcería','/DulceriaPage'],['Contacto','/contacto'],['Cinegold Plus','/CinegoldPlusPage']].map(([label,path]) => <NavLink key={path} to={path} onClick={() => setMobileOpen(false)} className="border-b border-white/10 py-3 text-xs font-black uppercase tracking-widest text-gray-200">{label}</NavLink>)}
+        {isAuthenticated && user?.roles?.includes('Cliente') ? <NavLink to="/mis-boletos" onClick={() => setMobileOpen(false)} className="border-b border-white/10 py-3 text-xs font-black uppercase tracking-widest text-[#C5A03A]">Mis boletos</NavLink> : null}
+        {canViewCashier ? <NavLink to="/taquilla" onClick={() => setMobileOpen(false)} className="border-b border-white/10 py-3 text-xs font-black uppercase tracking-widest text-[#C5A03A]">Taquilla</NavLink> : null}
+        {user?.roles?.includes('Administrador') ? <><NavLink to="/dashboard" onClick={() => setMobileOpen(false)} className="border-b border-white/10 py-3 text-xs font-black uppercase tracking-widest text-[#C5A03A]">Panel administrativo</NavLink><NavLink to="/dashboard/reportes" onClick={() => setMobileOpen(false)} className="border-b border-white/10 py-3 text-xs font-black uppercase tracking-widest text-gray-200">Reportes</NavLink><NavLink to="/dashboard/usuarios" onClick={() => setMobileOpen(false)} className="border-b border-white/10 py-3 text-xs font-black uppercase tracking-widest text-gray-200">Usuarios y roles</NavLink><NavLink to="/dashboard/operaciones" onClick={() => setMobileOpen(false)} className="py-3 text-xs font-black uppercase tracking-widest text-gray-200">Inventario y combos</NavLink></> : null}
+      </div> : null}
 
       <div className="flex items-center space-x-6">
         <button className="text-gray-300 hover:text-gold transition-colors">
@@ -54,7 +73,7 @@ export default function Navbar() {
             </button>
             <div className="flex items-center space-x-3 border-l border-gold/30 pl-4">
               <button
-                onClick={() => navigate(isAdmin ? '/dashboard' : '/cartelera')}
+                onClick={() => navigate(canViewDashboard ? '/dashboard' : canViewCashier ? '/taquilla' : user?.roles?.includes('Cliente') ? '/mis-boletos' : '/cartelera')}
                 className="text-gray-200 hover:text-gold font-bold uppercase text-sm tracking-wide transition-colors flex items-center space-x-1"
               >
                 <User size={18} strokeWidth={2.5} />

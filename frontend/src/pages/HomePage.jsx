@@ -1,9 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { Swiper, SwiperSlide } from 'swiper/react';
 import { Autoplay, Navigation, Pagination, EffectFade } from 'swiper/modules';
-import { fetchFeaturedMovies, fetchMovies, fetchUpcomingMovies, fetchPromotions } from '../services/catalogService.js';
+import { fetchFeaturedMovies, fetchMovies, fetchUpcomingMovies, fetchPromotions, fetchShowtimes } from '../services/catalogService.js';
 import { movieBackdrop, movieId, moviePoster, movieTitle, movieTrailerYoutubeId } from '../utils/catalogMappers.js';
 import 'swiper/css';
 import 'swiper/css/navigation';
@@ -18,7 +18,34 @@ export default function HomePage() {
   const [heroMovies, setHeroMovies] = useState([]);
   const [proximamente, setProximamente] = useState([]);
   const [promotions, setPromotions] = useState([]);
+  const [showtimes, setShowtimes] = useState([]);
   const [activeTrailer, setActiveTrailer] = useState(null);
+  const [catalogError, setCatalogError] = useState('');
+  const catalogRefreshRunning = useRef(false);
+  const catalogRefreshTimer = useRef(null);
+
+  const refreshCatalog = useCallback(async () => {
+    if (catalogRefreshRunning.current) return;
+    catalogRefreshRunning.current = true;
+    try {
+      const results = await Promise.allSettled([
+        fetchFeaturedMovies(),
+        fetchMovies(),
+        fetchUpcomingMovies(),
+        fetchPromotions(),
+        fetchShowtimes(),
+      ]);
+      const setters = [setHeroMovies, setTodasLasPeliculas, setProximamente, setPromotions, setShowtimes];
+      results.forEach((result, index) => {
+        if (result.status === 'fulfilled') setters[index](result.value || []);
+      });
+      setCatalogError(results.some((result) => result.status === 'rejected')
+        ? 'Algunos datos no pudieron actualizarse. Puedes continuar navegando y volver a intentarlo.'
+        : '');
+    } finally {
+      catalogRefreshRunning.current = false;
+    }
+  }, []);
 
   const showIntro = useMemo(() => {
     const introPlayed = sessionStorage.getItem('cinegold_intro_played');
@@ -30,28 +57,13 @@ export default function HomePage() {
   }, []);
 
   useEffect(() => {
-    async function load() {
-      const [featured, movies, upcoming, promoList] = await Promise.all([
-        fetchFeaturedMovies(),
-        fetchMovies(),
-        fetchUpcomingMovies(),
-        fetchPromotions(),
-      ]);
-      setHeroMovies(featured);
-      setTodasLasPeliculas(movies);
-      setProximamente(upcoming);
-      setPromotions(promoList || []);
-    }
-
-    load();
-  }, []);
+    refreshCatalog();
+  }, [refreshCatalog]);
 
   useEffect(() => {
     const reload = () => {
-      fetchFeaturedMovies().then(setHeroMovies);
-      fetchMovies().then(setTodasLasPeliculas);
-      fetchUpcomingMovies().then(setProximamente);
-      fetchPromotions().then((promoList) => setPromotions(promoList || []));
+      window.clearTimeout(catalogRefreshTimer.current);
+      catalogRefreshTimer.current = window.setTimeout(refreshCatalog, 350);
     };
     const onVisible = () => {
       if (document.visibilityState === 'visible') reload();
@@ -60,11 +72,12 @@ export default function HomePage() {
     window.addEventListener('focus', reload);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
+      window.clearTimeout(catalogRefreshTimer.current);
       window.removeEventListener('cinegold:data-changed', reload);
       window.removeEventListener('focus', reload);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, []);
+  }, [refreshCatalog]);
 
   const menuAccesosRapidos = [
     { id: 'schedule', title: 'Calendario', path: '/cartelera', icon: <path strokeLinecap="square" strokeLinejoin="miter" strokeWidth="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14V7H5v14z" /> },
@@ -88,7 +101,13 @@ export default function HomePage() {
   const visibleMovies = filteredMovies.slice(0, 20);
   const heroMoviesWithTrailer = heroMovies.filter((movie) => movieTrailerYoutubeId(movie));
   const allMoviesWithTrailer = todasLasPeliculas.filter((movie) => movieTrailerYoutubeId(movie));
-  const visibleHeroMovies = heroMoviesWithTrailer.length ? heroMoviesWithTrailer : allMoviesWithTrailer.slice(0, 3);
+  const hasFutureShowtimes = (movie) => showtimes.some((showtime) => Number(showtime.idPelicula) === Number(movieId(movie)));
+  const bookableHeroMovies = allMoviesWithTrailer.filter(hasFutureShowtimes);
+  const visibleHeroMovies = bookableHeroMovies.length
+    ? bookableHeroMovies
+    : heroMoviesWithTrailer.length ? heroMoviesWithTrailer : allMoviesWithTrailer.slice(0, 3);
+  const canSlideHero = visibleHeroMovies.length > 1;
+  const canSlidePromotions = promotions.length > 1;
   const closeTrailer = () => setActiveTrailer(null);
 
   return (
@@ -144,26 +163,29 @@ export default function HomePage() {
         </motion.div>
       )}
 
+      {catalogError ? <p role="status" className="mx-auto max-w-5xl border border-amber-500/40 bg-amber-950/30 px-5 py-3 text-sm text-amber-100">{catalogError}</p> : null}
+
       <div className="relative w-full h-[45vh] md:h-[55vh] bg-black overflow-hidden">
         <Swiper
           modules={[Autoplay, Navigation, Pagination, EffectFade]}
           effect="fade"
           spaceBetween={0}
           slidesPerView={1}
-          navigation
-          pagination={{ clickable: true }}
-          autoplay={{ delay: 6000, disableOnInteraction: false }}
-          loop
+          navigation={canSlideHero}
+          pagination={canSlideHero ? { clickable: true } : false}
+          autoplay={canSlideHero ? { delay: 6000, disableOnInteraction: false } : false}
+          loop={canSlideHero}
           className="w-full h-full"
         >
           {visibleHeroMovies.map((movie) => {
             const trailerYoutubeId = movieTrailerYoutubeId(movie);
+            const canBook = hasFutureShowtimes(movie);
             return (
             <SwiperSlide key={movieId(movie)} className="relative w-full h-full">
               <div className="absolute inset-0 z-0 opacity-60 pointer-events-none flex items-center justify-center bg-black">
                 <iframe
                   className="absolute left-1/2 top-1/2 h-[56.25vw] min-h-full w-full min-w-[177.78vh] -translate-x-1/2 -translate-y-1/2 pointer-events-none"
-                  src={`https://www.youtube.com/embed/${trailerYoutubeId}?autoplay=1&mute=1&loop=1&playlist=${trailerYoutubeId}&controls=0&rel=0&showinfo=0&disablekb=1&modestbranding=1&playsinline=1&iv_load_policy=3`}
+                  src={`https://www.youtube.com/embed/${trailerYoutubeId}?autoplay=1&mute=1&loop=1&playlist=${trailerYoutubeId}`}
                   title={`Trailer de fondo ${movieTitle(movie)}`}
                   allow="autoplay; encrypted-media; picture-in-picture"
                   referrerPolicy="strict-origin-when-cross-origin"
@@ -200,32 +222,32 @@ export default function HomePage() {
                     transition={{ delay: 1.4 }}
                     className="flex flex-wrap gap-4"
                   >
-                    <a
-                      href={`/funciones/${movieId(movie)}`}
-                      onClick={(event) => {
-                        event.preventDefault();
-                        navigate(`/funciones/${movieId(movie)}`);
-                      }}
-                      className="inline-flex items-center justify-center cursor-pointer bg-[#D4AF37] text-black font-black px-8 py-3 text-sm md:text-base uppercase tracking-widest hover:bg-white hover:-translate-y-0.5 active:translate-y-0 transition-all duration-300"
+                    <button
+                      type="button"
+                      disabled={!canBook}
+                      onClick={() => navigate(`/funciones/${movieId(movie)}`)}
+                      className={`inline-flex items-center justify-center font-black px-8 py-3 text-sm md:text-base uppercase tracking-widest transition-all duration-300 ${canBook ? 'cursor-pointer bg-[#D4AF37] text-black hover:bg-white hover:-translate-y-0.5 active:translate-y-0' : 'cursor-not-allowed bg-[#333] text-gray-400'}`}
                     >
-                      Comprar Boletos
-                    </a>
+                      {canBook ? 'Comprar Boletos' : 'Horarios próximamente'}
+                    </button>
                     <a
-                      href={trailerYoutubeId ? `https://www.youtube.com/watch?v=${trailerYoutubeId}` : `/funciones/${movieId(movie)}`}
+                      href={trailerYoutubeId ? `https://www.youtube.com/watch?v=${trailerYoutubeId}` : canBook ? `/funciones/${movieId(movie)}` : '#'}
                       target={trailerYoutubeId ? '_blank' : undefined}
                       rel={trailerYoutubeId ? 'noopener noreferrer' : undefined}
                       onClick={(event) => {
                         if (trailerYoutubeId) {
                           event.preventDefault();
                           setActiveTrailer({ youtubeId: trailerYoutubeId, title: movieTitle(movie) });
-                        } else {
+                        } else if (canBook) {
                           event.preventDefault();
                           navigate(`/funciones/${movieId(movie)}`);
+                        } else {
+                          event.preventDefault();
                         }
                       }}
-                      className="inline-flex items-center justify-center cursor-pointer bg-transparent border border-white text-white font-bold px-6 py-3 text-sm md:text-base uppercase tracking-widest hover:bg-white hover:text-black hover:-translate-y-0.5 active:translate-y-0 transition-all duration-300"
+                      className={`inline-flex items-center justify-center bg-transparent border border-white font-bold px-6 py-3 text-sm md:text-base uppercase tracking-widest transition-all duration-300 ${!trailerYoutubeId && !canBook ? 'cursor-not-allowed text-gray-500 opacity-60' : 'cursor-pointer text-white hover:bg-white hover:text-black hover:-translate-y-0.5 active:translate-y-0'}`}
                     >
-                      {trailerYoutubeId ? 'Ver Trailer' : 'Ver Funciones'}
+                      {trailerYoutubeId ? 'Ver Trailer' : canBook ? 'Ver Funciones' : 'Sin horarios'}
                     </a>
                   </motion.div>
                 </div>
@@ -263,10 +285,11 @@ export default function HomePage() {
                 {filteredMovies.slice(0, 5).map((movie) => (
                   <button
                     key={movieId(movie)}
+                    disabled={!hasFutureShowtimes(movie)}
                     onClick={() => navigate(`/funciones/${movieId(movie)}`)}
-                    className="block w-full text-left bg-black text-white px-4 py-3 uppercase text-sm font-black tracking-widest hover:bg-[#D4AF37] hover:text-black"
+                    className={`block w-full text-left px-4 py-3 uppercase text-sm font-black tracking-widest ${hasFutureShowtimes(movie) ? 'bg-black text-white hover:bg-[#D4AF37] hover:text-black' : 'bg-[#222] text-gray-500 cursor-not-allowed'}`}
                   >
-                    {movieTitle(movie)}
+                    {movieTitle(movie)}{hasFutureShowtimes(movie) ? '' : ' · Sin funciones'}
                   </button>
                 ))}
               </div>
@@ -322,12 +345,14 @@ export default function HomePage() {
           viewport={{ once: true, margin: '-50px' }}
           className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-6"
         >
-          {visibleMovies.map((movie) => (
+          {visibleMovies.map((movie) => {
+            const canBook = hasFutureShowtimes(movie);
+            return (
             <motion.div
               variants={fadeUp}
               key={`todas-${movieId(movie)}`}
-              className="group cursor-pointer relative bg-black overflow-hidden"
-              onClick={() => navigate(`/funciones/${movieId(movie)}`)}
+              className={`group relative bg-black overflow-hidden ${canBook ? 'cursor-pointer' : 'cursor-not-allowed'}`}
+              onClick={canBook ? () => navigate(`/funciones/${movieId(movie)}`) : undefined}
             >
               <div className="relative aspect-[2/3] w-full">
                 <img
@@ -341,13 +366,14 @@ export default function HomePage() {
                   <h3 className="text-white font-black uppercase text-lg leading-none mb-3 line-clamp-2">
                     {movieTitle(movie)}
                   </h3>
-                  <div className="bg-[#D4AF37] text-black text-xs font-bold py-2 px-4 uppercase text-center tracking-widest">
-                    Detalles
+                  <div className={`${canBook ? 'bg-[#D4AF37] text-black' : 'bg-[#252525] text-gray-400'} text-xs font-bold py-2 px-4 uppercase text-center tracking-widest`}>
+                    {canBook ? 'Funciones y precios' : 'Sin funciones'}
                   </div>
                 </div>
               </div>
             </motion.div>
-          ))}
+            );
+          })}
         </motion.div>
         {filteredMovies.length > visibleMovies.length ? (
           <div className="mt-10 flex justify-center">
@@ -375,12 +401,12 @@ export default function HomePage() {
           modules={[Autoplay, Navigation, Pagination]}
           slidesPerView={1}
           spaceBetween={24}
-          navigation
-          pagination={{ clickable: true }}
-          autoplay={{ delay: 4000, disableOnInteraction: false }}
+          navigation={canSlidePromotions}
+          pagination={canSlidePromotions ? { clickable: true } : false}
+          autoplay={canSlidePromotions ? { delay: 4000, disableOnInteraction: false } : false}
           breakpoints={{
-            768: { slidesPerView: 2 },
-            1280: { slidesPerView: 3 },
+            768: { slidesPerView: Math.min(promotions.length || 1, 2) },
+            1280: { slidesPerView: Math.min(promotions.length || 1, 3) },
           }}
           className="pb-12"
         >

@@ -79,3 +79,28 @@ export const functionUpsertSchema = z.object({
   params: z.object({}),
   query: baseQuery,
 });
+
+export const roomSeatLayoutSchema = z.object({
+  body: z.object({
+    filas: z.array(z.object({
+      fila: z.string().trim().toUpperCase().regex(/^[A-Z0-9]{1,2}$/),
+      cantidad: z.coerce.number().int().min(1).max(60),
+    })).min(1).max(50).superRefine((rows, context) => {
+      const labels = rows.map((row) => row.fila);
+      if (new Set(labels).size !== labels.length) {
+        context.addIssue({ code: z.ZodIssueCode.custom, message: 'No repitas la etiqueta de una fila.', path: ['filas'] });
+      }
+      if (rows.reduce((sum, row) => sum + row.cantidad, 0) > 1500) {
+        context.addIssue({ code: z.ZodIssueCode.custom, message: 'La sala no puede superar los 1500 asientos.', path: ['filas'] });
+      }
+    }),
+  }),
+  params: z.object({ idSala: z.coerce.number().int().positive() }),
+  query: baseQuery,
+});
+
+export const roomSeatParamsSchema = z.object({
+  body: z.object({}).optional().default({}),
+  params: z.object({ idSala: z.coerce.number().int().positive() }),
+  query: baseQuery,
+});

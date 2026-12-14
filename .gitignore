@@ -1,11 +1,33 @@
+# Dependencies and generated output
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+build/
+**/build/
+coverage/
+**/coverage/
+
+# Local configuration and credentials
 .env
 .env.*
 !.env.example
-node_modules/
-dist/
-build/
-output/
-tmp/
-coverage/
-*.log
+**/.env
+**/.env.*
+!**/.env.example
+
+# Runtime uploads, logs, and local database artifacts
 uploads/
+**/uploads/
+*.log
+*.bak
+*.backup
+*.bacpac
+*.mdf
+*.ldf
+
+# Local tooling and operating-system files
+.codex-build/
+**/.codex-build/
+.DS_Store
+Thumbs.db

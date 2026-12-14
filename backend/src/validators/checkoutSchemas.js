@@ -6,9 +6,9 @@ const toNumber = (value) => {
 };
 
 const candyItemSchema = z.object({
-  idReferencia: z.any().transform(toNumber).nullable(),
-  tipo: z.string().optional().default('producto'),
-  cantidad: z.any().transform(toNumber).nullable(),
+  idReferencia: z.coerce.number().int().positive(),
+  tipo: z.enum(['producto', 'combo']).default('producto'),
+  cantidad: z.coerce.number().int().positive(),
 });
 
 const seatSchema = z.object({
@@ -27,15 +27,6 @@ export const checkoutSchema = z.object({
     idMetodoPago: z.any().transform((value) => toNumber(value) || 1).default(1),
     precioBoleto: z.any().transform(toNumber).nullable().optional(),
     correo: z.string().max(100).optional().nullable(),
-    pago: z
-      .object({
-        titularTarjeta: z.string().min(1).max(255),
-        numeroTarjeta: z.string().min(1).max(50),
-        fechaVencimiento: z.string().min(1).max(10),
-        cvv: z.string().min(1).max(10).optional().nullable(),
-      })
-      .optional()
-      .nullable(),
   }),
   params: z.object({}),
   query: z.object({}),

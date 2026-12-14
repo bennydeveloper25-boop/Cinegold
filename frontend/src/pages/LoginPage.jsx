@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { z } from 'zod';
 import { useAuth } from '../context/AuthContext.jsx';
+import * as authService from '../services/authService.js';
+import { mergeOrderDraft } from '../utils/orderDraft.js';
 
 const loginSchema = z.object({
   correo: z.string().email('Correo inválido'),
@@ -14,6 +16,7 @@ export default function LoginPage() {
   const [formData, setFormData] = useState({ correo: '', password: '', nombre: '' });
   const [error, setError] = useState('');
   const navigate = useNavigate();
+  const location = useLocation();
   const auth = useAuth();
 
   const handleChange = (e) => {
@@ -36,11 +39,26 @@ export default function LoginPage() {
     }
 
     try {
-      await auth.signIn({
-        correo: formData.correo,
-        password: formData.password,
-      });
-      navigate('/cartelera');
+      let session;
+      if (isRegister) {
+        await authService.registerClient({
+          identificacion: formData.identificacion || null,
+          nombre: formData.nombre,
+          apellido: formData.apellido || '',
+          nickname: formData.nickname || null,
+          correo: formData.correo,
+          telefono: formData.telefono || null,
+          password: formData.password,
+        });
+        session = await auth.signIn({ correo: formData.correo, password: formData.password });
+      } else {
+        session = await auth.signIn({ correo: formData.correo, password: formData.password });
+      }
+      if (location.state?.orderDraft) mergeOrderDraft(location.state.orderDraft);
+      const signedInUser = session?.user || auth.user;
+      const fallback = signedInUser?.roles?.includes('Taquillero') ? '/taquilla'
+        : signedInUser?.roles?.includes('Administrador') ? '/dashboard' : '/cartelera';
+      navigate(location.state?.from?.pathname || fallback, { replace: true });
     } catch (authError) {
       setError(authError.message || 'No se pudo iniciar sesión');
     }
@@ -61,20 +79,25 @@ export default function LoginPage() {
           <AnimatePresence mode="popLayout">
             {isRegister && (
               <motion.div initial={{ opacity: 0, height: 0, scale: 0.9 }} animate={{ opacity: 1, height: 'auto', scale: 1 }} exit={{ opacity: 0, height: 0, scale: 0.9 }} transition={{ duration: 0.3 }}>
-                <label className="block text-xs font-black text-[#888] uppercase tracking-[0.2em] mb-2">Nombre Operativo</label>
+                <label className="block text-xs font-black text-[#888] uppercase tracking-[0.2em] mb-2">Nombre</label>
                 <input
                   type="text"
                   name="nombre"
                   value={formData.nombre}
                   onChange={handleChange}
+                  required={isRegister}
                   className="w-full bg-black p-5 text-white font-bold text-sm outline-none focus:bg-[#C5A03A] focus:text-black transition-colors shadow-[4px_4px_0_#222] focus:shadow-[4px_4px_0_white]"
                 />
+                <label className="mt-4 block text-xs font-black text-[#888] uppercase tracking-[0.2em] mb-2">Apellido</label>
+                <input type="text" name="apellido" value={formData.apellido || ''} onChange={handleChange} className="w-full bg-black p-5 text-white font-bold text-sm outline-none focus:bg-[#C5A03A] focus:text-black transition-colors" />
+                <label className="mt-4 block text-xs font-black text-[#888] uppercase tracking-[0.2em] mb-2">Teléfono</label>
+                <input type="tel" name="telefono" value={formData.telefono || ''} onChange={handleChange} className="w-full bg-black p-5 text-white font-bold text-sm outline-none focus:bg-[#C5A03A] focus:text-black transition-colors" />
               </motion.div>
             )}
           </AnimatePresence>
 
           <motion.div layout>
-            <label className="block text-xs font-black text-[#888] uppercase tracking-[0.2em] mb-2">Correo papu</label>
+          <label className="block text-xs font-black text-[#888] uppercase tracking-[0.2em] mb-2">Correo electrónico</label>
             <input
               type="email"
               name="correo"
@@ -93,6 +116,7 @@ export default function LoginPage() {
               value={formData.password}
               onChange={handleChange}
               required
+              minLength={isRegister ? 8 : 1}
               className="w-full bg-black p-5 text-white font-bold text-sm outline-none focus:bg-[#C5A03A] focus:text-black transition-colors shadow-[4px_4px_0_#222] focus:shadow-[4px_4px_0_white]"
             />
           </motion.div>

@@ -45,21 +45,36 @@ export default function CarteleraPage() {
   const [peliculas, setPeliculas] = useState([]);
   const [fechas, setFechas] = useState([]);
   const [generos, setGeneros] = useState([]);
+  const [funciones, setFunciones] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
 
   useEffect(() => {
+    let active = true;
+
     async function load() {
       setLoading(true);
-      const data = await fetchCarteleraOverview();
-      const genreList = await fetchGenres();
-      setPeliculas(data.peliculas || []);
-      setFechas(data.fechasDisponibles || []);
-      setGeneros(genreList || []);
-      setSelectedDate((data.fechasDisponibles || [])[0]?.date || '');
-      setLoading(false);
+      setLoadError('');
+      try {
+        const [data, genreList] = await Promise.all([
+          fetchCarteleraOverview(),
+          fetchGenres().catch(() => []),
+        ]);
+        if (!active) return;
+        setPeliculas(data.peliculas || []);
+        setFechas(data.fechasDisponibles || []);
+        setFunciones(data.funciones || []);
+        setGeneros(genreList || []);
+        setSelectedDate((data.fechasDisponibles || [])[0]?.fecha || '');
+      } catch (error) {
+        if (active) setLoadError(error.message || 'No se pudo cargar la cartelera.');
+      } finally {
+        if (active) setLoading(false);
+      }
     }
 
     load();
+    return () => { active = false; };
   }, []);
 
   const filtros = useMemo(() => ['Todas', 'Estreno', 'Preventa', ...generos], [generos]);
@@ -106,26 +121,23 @@ export default function CarteleraPage() {
               <div key={f.fecha || f.date} className="relative shrink-0">
                 <SolidTab
                   leftContent={(f.day || '').toUpperCase()}
-                  rightContent={f.date}
-                  isActive={selectedDate === f.date}
-                  onClick={() => setSelectedDate(f.date)}
+                  rightContent={f.date || f.fecha}
+                  isActive={selectedDate === f.fecha}
+                  onClick={() => setSelectedDate(f.fecha)}
                 />
-                <AnimatePresence>
-                  {selectedDate === f.date && (
-                    <motion.div
-                      initial={{ scale: 0, opacity: 0 }}
-                      animate={{ scale: 1, opacity: 1 }}
-                      exit={{ scale: 0, opacity: 0 }}
-                      className="absolute -top-3 -right-3 bg-white text-black font-black text-[10px] uppercase px-3 py-1 shadow-[3px_3px_0_#C5A03A] rounded-none z-20"
-                    >
-                      HOY
-                    </motion.div>
-                  )}
-                </AnimatePresence>
               </div>
             ))}
           </div>
         </div>
+
+        {loadError ? (
+          <div className="mb-8 border border-red-800 bg-red-950/50 p-5 font-bold text-red-200">{loadError}</div>
+        ) : null}
+        {!loading && !loadError && funciones.length === 0 ? (
+          <div className="mb-8 border border-[#C5A03A]/40 bg-[#111] p-5 font-bold text-gray-300">
+            No hay funciones futuras programadas. Las películas seguirán visibles y sus horarios aparecerán cuando se agreguen desde el panel administrativo.
+          </div>
+        ) : null}
 
         <motion.div
           initial="hidden"
@@ -134,7 +146,15 @@ export default function CarteleraPage() {
           className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-10 md:gap-12"
         >
           <AnimatePresence mode="popLayout">
-            {filteredMovies.map((movie) => (
+            {filteredMovies.map((movie) => {
+              const movieShowtimes = funciones.filter((showtime) => (
+                Number(showtime.idPelicula) === Number(movieId(movie))
+                && (!selectedDate || String(showtime.fecha).slice(0, 10) === selectedDate)
+              ));
+              const startingPrice = movieShowtimes.length
+                ? Math.min(...movieShowtimes.map((showtime) => Number(showtime.precioBoleto || 0)))
+                : null;
+              return (
               <motion.div
                 layout
                 key={movieId(movie)}
@@ -161,22 +181,34 @@ export default function CarteleraPage() {
                       {movieTitle(movie)}
                     </h3>
                     <p className="text-[#888] font-bold text-xs uppercase mt-3 tracking-[0.2em]">
-                      Disponibilidad <span className="text-[#C5A03A]">Confirmada</span>
+                      {movieShowtimes.length > 0 ? (
+                        <>Funciones futuras <span className="text-[#C5A03A]">{movieShowtimes.length}</span></>
+                      ) : (
+                        <span className="text-gray-500">Sin funciones programadas</span>
+                      )}
                     </p>
+                    {startingPrice !== null ? (
+                      <p className="text-white font-black text-sm uppercase mt-3">Entradas desde C$ {startingPrice.toFixed(2)}</p>
+                    ) : null}
+                    {movieShowtimes.some((showtime) => Number(showtime.porcentajeDescuento || 0) > 0) ? (
+                      <p className="mt-2 text-xs font-black uppercase tracking-widest text-emerald-300">Promoción aplicada a las funciones elegibles</p>
+                    ) : null}
                   </div>
 
                   <button
+                    disabled={movieShowtimes.length === 0}
                     onClick={() => navigate(`/funciones/${movieId(movie)}`)}
-                    className="relative w-full bg-[#050505] text-white flex justify-between items-center px-6 py-5 transition-all duration-300 rounded-none outline-none hover:bg-[#C5A03A] hover:text-black hover:shadow-[6px_6px_0_white]"
+                    className={`relative w-full flex justify-between items-center px-6 py-5 transition-all duration-300 rounded-none outline-none ${movieShowtimes.length > 0 ? 'bg-[#050505] text-white hover:bg-[#C5A03A] hover:text-black hover:shadow-[6px_6px_0_white]' : 'bg-[#252525] text-gray-500 cursor-not-allowed'}`}
                   >
-                    <span className="font-black text-sm uppercase tracking-widest">Ver Funciones</span>
+                    <span className="font-black text-sm uppercase tracking-widest">{movieShowtimes.length > 0 ? 'Ver Funciones' : 'Sin Horarios'}</span>
                     <div className="text-white group-hover:text-black transition-colors duration-300">
                       <IconTicket />
                     </div>
                   </button>
                 </div>
               </motion.div>
-            ))}
+              );
+            })}
           </AnimatePresence>
         </motion.div>
       </div>

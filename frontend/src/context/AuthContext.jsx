@@ -1,22 +1,30 @@
 import { createContext, useContext, useMemo, useState } from 'react';
 import * as authService from '../services/authService.js';
+import { syncOrderDraftForAccount } from '../utils/orderDraft.js';
 
 const AuthContext = createContext(null);
+
+function normalizeSessionUser(user) {
+  if (!user || user.tipoCuenta !== 'Cliente') return user;
+  return { ...user, roles: ['Cliente'] };
+}
 
 export function AuthProvider({ children }) {
   const [token, setToken] = useState(() => window.localStorage.getItem('cinegold_token'));
   const [user, setUser] = useState(() => {
     const raw = window.localStorage.getItem('cinegold_user');
-    return raw ? JSON.parse(raw) : null;
+    return raw ? normalizeSessionUser(JSON.parse(raw)) : null;
   });
 
   async function signIn(credentials) {
     const response = await authService.login(credentials);
+    const normalizedResponse = { ...response, user: normalizeSessionUser(response.user) };
     window.localStorage.setItem('cinegold_token', response.token);
-    window.localStorage.setItem('cinegold_user', JSON.stringify(response.user));
+    window.localStorage.setItem('cinegold_user', JSON.stringify(normalizedResponse.user));
     setToken(response.token);
-    setUser(response.user);
-    return response;
+    setUser(normalizedResponse.user);
+    await syncOrderDraftForAccount();
+    return normalizedResponse;
   }
 
   function signOut() {

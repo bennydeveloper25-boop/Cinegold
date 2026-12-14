@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { useNavigate } from 'react-router-dom';
 import { fetchPromotions } from '../services/catalogService.js';
 
 const brutalSpring = { type: 'spring', stiffness: 400, damping: 25 };
@@ -26,11 +27,10 @@ const BrutalTitle = ({ text, className }) => {
 };
 
 export default function PromotionsPage() {
+  const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState('TODAS');
   const [selectedId, setSelectedId] = useState(null);
-  const [addingId, setAddingId] = useState(null);
   const [promos, setPromos] = useState([]);
-  const [statusMessage, setStatusMessage] = useState('');
 
   useEffect(() => {
     async function load() {
@@ -69,10 +69,10 @@ export default function PromotionsPage() {
   );
 
   const handleApplyPromo = (id) => {
-    setAddingId(id);
     const selected = promos.find((promo) => promo.idPromocion === id);
-    setStatusMessage(selected ? `Promoción "${selected.nombre}" aplicada.` : 'Promoción aplicada.');
-    setTimeout(() => setAddingId(null), 800);
+    if (!selected) return;
+    const isCandy = /dulcer/i.test(String(selected.categoria || ''));
+    navigate(isCandy ? '/DulceriaPage' : '/cartelera');
   };
 
   return (
@@ -108,11 +108,7 @@ export default function PromotionsPage() {
       </div>
 
       <div className="max-w-[1920px] mx-auto w-full px-6 md:px-12 mt-24 relative z-20">
-        {statusMessage ? (
-          <div className="mb-8 bg-white text-black font-black uppercase tracking-[0.2em] px-5 py-4 shadow-[8px_8px_0_#C5A03A]">
-            {statusMessage}
-          </div>
-        ) : null}
+        <p className="mb-8 border border-[#292929] bg-[#111] px-5 py-4 text-xs font-bold uppercase tracking-widest text-gray-300">Las promociones vigentes se aplican automáticamente cuando el producto, combo o película del pedido coincide con sus condiciones.</p>
         {filteredPromos.length === 0 ? (
           <div className="bg-[#111] text-white p-10 shadow-[8px_8px_0_#C5A03A]">
             <h2 className="text-3xl font-black uppercase tracking-tighter">No hay promociones en esta categoría</h2>
@@ -167,6 +163,8 @@ export default function PromotionsPage() {
                       )}
                     </AnimatePresence>
                   </div>
+                  {promo.objetivos?.length ? <p className="mt-3 text-[10px] font-black uppercase tracking-widest text-gray-500">Productos aplicables: {promo.objetivos.map((target) => `${target.tipo} ${target.id}`).join(' · ')}</p> : null}
+                  <p className="mt-2 text-[10px] font-bold uppercase tracking-widest text-emerald-300">Descuento automático en pedidos elegibles</p>
 
                   <div className="mt-8 flex flex-col sm:flex-row sm:items-end justify-between relative pt-8 gap-6">
                     <div className="absolute top-0 left-0 w-full h-[4px] bg-[#222]"></div>
@@ -181,7 +179,7 @@ export default function PromotionsPage() {
                       }}
                       className={`relative font-black uppercase text-sm md:text-base tracking-[0.2em] px-8 py-5 transition-all duration-300 rounded-none outline-none ${selectedId === promo.idPromocion ? 'bg-white text-black shadow-[6px_6px_0_#C5A03A] hover:bg-[#C5A03A] hover:shadow-[6px_6px_0_white]' : 'bg-[#222] text-white shadow-[6px_6px_0_black] hover:bg-white hover:text-black hover:shadow-[6px_6px_0_#C5A03A]'}`}
                     >
-                      {addingId === promo.idPromocion ? 'APLICANDO' : 'APLICAR'}
+                      {/dulcer/i.test(String(promo.categoria || '')) ? 'IR A DULCERÍA' : 'IR A CARTELERA'}
                     </motion.button>
                   </div>
                 </div>

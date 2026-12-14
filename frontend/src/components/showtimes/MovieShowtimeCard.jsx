@@ -1,5 +1,6 @@
 import { useNavigate } from 'react-router-dom';
 import { formatMinutes, formatTime } from '../../utils/formatters.js';
+import { movieId } from '../../utils/catalogMappers.js';
 import Badge from '../ui/Badge.jsx';
 
 export default function MovieShowtimeCard({ movie, variant = 'cartelera' }) {
@@ -60,8 +61,8 @@ export default function MovieShowtimeCard({ movie, variant = 'cartelera' }) {
             <button
               key={`${funcion.IdFuncion || funcion.idFuncion || funcion.Hora}-${funcion.Sala}`}
               onClick={() =>
-                navigate('/reservas', {
-                  state: { movie, funcion }
+                navigate(`/funciones/${movieId(movie)}`, {
+                  state: { movie, function: funcion }
                 })
               }
               className="rounded-lg border border-line px-6 py-2.5 text-sm font-medium text-white hover:border-gold hover:bg-gold/10 hover:text-gold"

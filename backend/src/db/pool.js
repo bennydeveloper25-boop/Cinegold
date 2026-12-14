@@ -23,7 +23,7 @@ function buildSqlConfig() {
       trustServerCertificate: env.db.options.trustServerCertificate,
       ...(useWindowsAuth ? { trustedConnection: true } : {}),
       connectTimeout: 30000,
-      requestTimeout: 30000,
+      requestTimeout: Math.max(3000, Number(process.env.DB_REQUEST_TIMEOUT_MS) || 30000),
       ...(instanceName ? { instanceName } : {}),
     },
     pool: env.db.pool,

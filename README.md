@@ -1,27 +1,31 @@
 # Cinegold
 
-Sistema web académico para cartelera, catálogo, reservaciones y administración de cine. Incluye una interfaz React y una API Node.js/Express conectada a SQL Server.
+Sistema académico de cartelera, reservas y administración de cine. El proyecto separa la interfaz web y la API, y usa SQL Server como almacenamiento.
 
-## Tecnologías
+## Componentes
 
-- React, Vite y Tailwind CSS
-- Node.js, Express y API REST
-- SQL Server, autenticación JWT y carga de imágenes
+- `frontend/`: aplicación React con Vite.
+- `backend/`: API REST en Node.js y Express, control de acceso y conexión a SQL Server.
+- `backend/migrations/`: cambios incrementales de esquema requeridos por la aplicación.
 
-## Requisitos para Windows
+## Requisitos
 
-- Node.js y pnpm
-- SQL Server con la base `CinegoldDB`
-- Microsoft ODBC Driver 17 for SQL Server
-- Una cuenta de Windows con permisos en la base de datos
+- Node.js y pnpm.
+- SQL Server con la base `CinegoldDB` restaurada o creada.
+- Microsoft ODBC Driver 17 for SQL Server.
+- En Windows, la cuenta que ejecute la API debe tener permisos en la base cuando se use autenticación integrada.
 
-La API usa autenticación integrada de Windows por defecto. La cuenta de Windows que ejecuta Node debe tener un login de SQL Server y un usuario mapeado en `CinegoldDB`. No se necesita configurar usuario ni contraseña SQL.
+## Configuración local
 
-## Preparación
+1. Copia `backend/.env.example` como `backend/.env` y ajusta `DB_SERVER`, `DB_INSTANCE_NAME` y los parámetros de SQL Server de tu equipo.
+2. Genera un valor aleatorio propio para `JWT_SECRET`. No uses ni publiques secretos reales.
+3. Copia `frontend/.env.example` como `frontend/.env`; ajusta `VITE_API_ORIGIN` solo si la API no corre en `http://localhost:5000`.
+4. En terminales separadas, instala dependencias dentro de `backend` y `frontend` con `pnpm install`.
+5. Inicia la API desde `backend` con `pnpm dev` y el frontend desde `frontend` con `pnpm dev`.
+6. Abre `http://localhost:3000`.
 
-1. Copia `backend/.env.example` a `backend/.env`.
-2. Confirma `DB_AUTH=windows`, `DB_SERVER=localhost\\CINEGOLD`, `DB_INSTANCE_NAME=CINEGOLD` y `DB_ODBC_DRIVER=ODBC Driver 17 for SQL Server`; ajusta el servidor y el nombre de instancia a tu equipo.
-3. Instala las dependencias desde `frontend` y `backend` con `pnpm install`.
-4. Inicia la API desde `backend` con `pnpm start` y el frontend desde `frontend` con `pnpm dev`.
+El repositorio no incluye archivos `.env`, respaldos de la base de datos ni datos de acceso. Para preparar la base, restaura el respaldo entregado por separado o aplica las migraciones que correspondan a tu instancia.
 
-El repositorio no incluye volcados ni scripts de instalación de base de datos. Usa un esquema SQL propio y revisa la configuración de seguridad antes de desplegar el proyecto.
+## Configuración de base de datos
+
+La plantilla usa autenticación integrada de Windows por defecto (`DB_AUTH=windows`). Cambia el nombre de servidor/instancia para cada computadora y confirma que la cuenta de Windows del proceso Node tenga permisos en `CinegoldDB`. Si se configura otro método de autenticación, guarda las credenciales únicamente en el `.env` local.
